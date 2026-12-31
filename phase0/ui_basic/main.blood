@@ -1,0 +1,36 @@
+namespace ui_basic
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Click
+    Quit
+}
+
+@derive(Copy)
+pub struct State {
+    clicks: u64 = 0u64
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+        v.text("title", "Blood 0.0.28 pkg/ui Phase 0", ui.StyleId.none())
+        v.text("count", "Clicks: ${s.clicks}", ui.StyleId.none())
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("click", "Click me", Msg.Click)
+            v.button("quit", "Quit", Msg.Quit)
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Click => s.clicks += 1u64
+        Msg.Quit => cmds.quit()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("Blood Phase 0 UI", 420.0, 200.0, State {}, draw, on)
+    }
+}

@@ -1,0 +1,590 @@
+/// Live USN Journal event handling, dead-byte tracking, and O(N) index compaction.
+/// Pure Blood, zero FFI — 100% unit-testable.
+namespace index
+
+pub const USN_CREATE: u32 = 0x0000_0100u32
+pub const USN_DELETE: u32 = 0x0000_0200u32
+pub const USN_RENAME_OLD: u32 = 0x0000_1000u32
+pub const USN_RENAME_NEW: u32 = 0x0000_2000u32
+
+/// Compaction thresholds:
+/// - Trigger if dead name bytes >= 8 MiB AND >= 25% of `names`, OR
+/// - Trigger if deleted tombstone entries >= 50,000.
+pub const COMPACT_MIN_DEAD_BYTES: u64 = 8_388_608u64
+pub const COMPACT_MIN_DELETED_ENTRIES: u64 = 50_000u64
+
+@derive(Copy, Eq)
+pub enum ApplyOutcome {
+    Created
+    Updated
+    Deleted
+    RenamedOrMoved
+    MissingDelete
+    Ignored
+    NeedsRescan
+}
+
+@derive(Copy)
+pub struct JournalCheck {
+    pub needs_rescan: bool
+}
+
+/// Checks whether the live USN journal is still continuous with our saved cursor.
+/// Any change in `journal_id` or `saved_usn < first_usn` requires a full rescan.
+pub fn check_journal_continuity(
+    saved_journal_id: u64,
+    saved_usn: i64,
+    live_journal_id: u64,
+    live_first_usn: i64,
+) -> bool {
+    saved_journal_id == live_journal_id && saved_usn >= live_first_usn
+}
+
+/// Returns true if the index should be compacted to reclaim dead name bytes or tombstones.
+pub fn Index.should_compact(idx: Index) -> bool {
+    if idx.deleted_count >= COMPACT_MIN_DELETED_ENTRIES {
+        return true
+    }
+    if idx.dead_name_bytes >= COMPACT_MIN_DEAD_BYTES && idx.dead_name_bytes * 4u64 >= idx.names.len() {
+        return true
+    }
+    false
+}
+
+/// Updates `FLAG_INTERNAL` on a single entry WITHOUT scanning all 1.75M entries (O(1)).
+/// Safe for newly created entries (which have 0 descendants yet) and non-directories.
+priv fn recompute_internal_flag_self(mut idx: Index, target_idx: u32) -> bool {
+    let n = idx.entries.len()
+    if target_idx == ROOT_IDX || target_idx.to_u64() >= n { return false }
+    let e = idx.entries[target_idx.to_u64()]
+    if e.is_deleted() { return false }
+
+    let start = e.name_off.to_u64()
+    let end = start + e.name_len.to_u64()
+    let name = idx.names.view_of()[start..end]
+    let parent_internal = if e.parent_idx == ROOT_IDX {
+        false
+    } else if e.parent_idx == NO_PARENT || e.parent_idx.to_u64() >= n {
+        true
+    } else {
+        idx.entries[e.parent_idx.to_u64()].is_internal()
+    }
+    let self_internal = parent_internal
+        || e.is_unresolved()
+        || (e.parent_idx == ROOT_IDX && is_ntfs_internal_name(name))
+    let was_internal = e.is_internal()
+    if self_internal == was_internal { return false }
+
+    if self_internal {
+        e.flags = e.flags | FLAG_INTERNAL
+        idx.internal_count += 1u64
+    } else {
+        e.flags = e.flags & (0xFFFFu16 ^ FLAG_INTERNAL)
+        if idx.internal_count > 1u64 { idx.internal_count -= 1u64 }
+    }
+    idx.entries[target_idx.to_u64()] = e
+    true
+}
+
+/// Recomputes `FLAG_INTERNAL` for entry `target_idx` (and if a directory actually changed status,
+/// propagates to live descendants).
+priv fn recompute_internal_flag(mut idx: Index, target_idx: u32) {
+    if !recompute_internal_flag_self(mut idx, target_idx) { return }
+    let e = idx.entries[target_idx.to_u64()]
+    if !e.is_dir() { return }
+    let self_internal = e.is_internal()
+    let n = idx.entries.len()
+
+    let i: u64 = 1u64
+    while i < n {
+        let cur = idx.entries[i]
+        if !cur.is_deleted() && i.to_u32() != target_idx {
+            let p = cur.parent_idx
+            let depth: u32 = 0u32
+            let under_target = false
+            while depth < 1024u32 && p != ROOT_IDX && p != NO_PARENT && p.to_u64() < n {
+                if p == target_idx {
+                    under_target = true
+                    break
+                }
+                p = idx.entries[p.to_u64()].parent_idx
+                depth += 1u32
+            }
+            if under_target {
+                let cur_was = cur.is_internal()
+                if cur_was != self_internal {
+                    if self_internal {
+                        cur.flags = cur.flags | FLAG_INTERNAL
+                        idx.internal_count += 1u64
+                    } else {
+                        cur.flags = cur.flags & (0xFFFFu16 ^ FLAG_INTERNAL)
+                        if idx.internal_count > 1u64 { idx.internal_count -= 1u64 }
+                    }
+                    idx.entries[i] = cur
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn mark_deleted(mut idx: Index, entry_idx: u32, frn: u64) {
+    let e = idx.entries[entry_idx.to_u64()]
+    if e.is_deleted() { return }
+    idx.dead_name_bytes += e.name_len.to_u64()
+    idx.deleted_count += 1u64
+    if e.is_dir() {
+        if idx.dir_count > 0u64 { idx.dir_count -= 1u64 }
+    } else {
+        if idx.file_count > 0u64 { idx.file_count -= 1u64 }
+    }
+    if e.is_internal() && idx.internal_count > 1u64 {
+        idx.internal_count -= 1u64
+    }
+    e.flags = e.flags | FLAG_DELETED
+    idx.entries[entry_idx.to_u64()] = e
+    let _ = idx.frn_map.remove(frn)
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn update_entry_name_and_parent(
+    mut idx: Index,
+    entry_idx: u32,
+    parent_frn: u64,
+    new_name: [u8],
+    is_dir: bool,
+) {
+    let e = idx.entries[entry_idx.to_u64()]
+    let old_start = e.name_off.to_u64()
+    let old_end = old_start + e.name_len.to_u64()
+    let name_changed = !same_bytes(idx.names.view_of()[old_start..old_end], new_name)
+
+    if name_changed {
+        let new_off = idx.names.len()
+        if new_off + new_name.len() <= 0xFFFF_FFFFu64 && new_name.len() <= 65535u64 {
+            idx.dead_name_bytes += e.name_len.to_u64()
+            idx.names.push_bytes(new_name)
+            e.name_off = new_off.to_u32()
+            e.name_len = new_name.len().to_u16()
+            idx.tail_entry_idxs.push(entry_idx)
+        }
+    }
+
+    let was_dir = e.is_dir()
+    if was_dir != is_dir {
+        if is_dir {
+            e.flags = e.flags | FLAG_DIR
+            idx.dir_count += 1u64
+            if idx.file_count > 0u64 { idx.file_count -= 1u64 }
+        } else {
+            e.flags = e.flags & (0xFFFFu16 ^ FLAG_DIR)
+            idx.file_count += 1u64
+            if idx.dir_count > 0u64 { idx.dir_count -= 1u64 }
+        }
+    }
+
+    let was_unresolved = e.is_unresolved()
+    match idx.lookup_frn(parent_frn) {
+        .Some(pidx) => {
+            e.parent_idx = pidx
+            e.flags = e.flags & (0xFFFFu16 ^ FLAG_UNRESOLVED)
+            if was_unresolved && idx.unresolved_count > 0u64 {
+                idx.unresolved_count -= 1u64
+            }
+        }
+        .None => {
+            e.parent_idx = NO_PARENT
+            e.flags = e.flags | FLAG_UNRESOLVED
+            if !was_unresolved {
+                idx.unresolved_count += 1u64
+            }
+            idx.pending_entry_idxs.push(entry_idx)
+            idx.pending_parent_frns.push(parent_frn)
+        }
+    }
+
+    idx.entries[entry_idx.to_u64()] = e
+    recompute_internal_flag(mut idx, entry_idx)
+    update_entry_rank_flags(mut idx, entry_idx)
+}
+
+priv fn insert_live_entry(
+    mut idx: Index,
+    frn: u64,
+    parent_frn: u64,
+    name_utf8: [u8],
+    is_dir: bool,
+) -> u32 {
+    let entry_i_u64 = idx.entries.len()
+    let off_u64 = idx.names.len()
+    if entry_i_u64 >= 0xFFFF_FFFEu64 || off_u64 >= 0xFFFF_FFFFu64 {
+        return NO_PARENT
+    }
+    let nlen = name_utf8.len()
+    if nlen > 65535u64 || off_u64 + nlen > 0xFFFF_FFFFu64 {
+        return NO_PARENT
+    }
+
+    let pidx = NO_PARENT
+    let unresolved = false
+    match idx.lookup_frn(parent_frn) {
+        .Some(p) => { pidx = p }
+        .None => { unresolved = true }
+    }
+
+    idx.names.push_bytes(name_utf8)
+    let flags: u16 = if is_dir { FLAG_DIR } else { 0u16 }
+    if unresolved {
+        flags = flags | FLAG_UNRESOLVED
+        idx.unresolved_count += 1u64
+    }
+    let entry_i = entry_i_u64.to_u32()
+    idx.entries.push(Entry {
+        parent_idx: pidx
+        name_off: off_u64.to_u32()
+        name_len: nlen.to_u16()
+        flags
+    })
+    idx.frns.push(frn)
+    idx.frn_map.insert(frn, entry_i)
+    idx.tail_entry_idxs.push(entry_i)
+    if is_dir {
+        idx.dir_count += 1u64
+    } else {
+        idx.file_count += 1u64
+    }
+    if unresolved {
+        idx.pending_entry_idxs.push(entry_i)
+        idx.pending_parent_frns.push(parent_frn)
+    }
+    // Brand-new entry has zero children — O(1) self-check only (never scan all 1.75M entries!).
+    let _ = recompute_internal_flag_self(mut idx, entry_i)
+    update_entry_rank_flags(mut idx, entry_i)
+    entry_i
+}
+
+/// Applies one USN Journal record (`USN_RECORD_V2`) to a finalized live index.
+/// Always matches the FULL 64-bit FRN (including sequence number).
+pub fn Index.apply_usn_event(
+    mut idx: Index,
+    frn: u64,
+    parent_frn: u64,
+    name_utf8: [u8],
+    reason: u32,
+    is_dir: bool,
+) -> ApplyOutcome {
+    if frn == 0u64 || frn == idx.root_frn {
+        return .Ignored
+    }
+    let is_del = (reason & USN_DELETE) != 0u32
+    let is_create = (reason & USN_CREATE) != 0u32
+    let is_rename_new = (reason & USN_RENAME_NEW) != 0u32
+
+    if is_del {
+        // Delete wins even if CREATE|DELETE arrived combined in one record.
+        match idx.lookup_frn(frn) {
+            .Some(ei) => {
+                mark_deleted(mut idx, ei, frn)
+                return .Deleted
+            }
+            .None => return .MissingDelete
+        }
+    }
+
+    if is_rename_new {
+        match idx.lookup_frn(frn) {
+            .Some(ei) => {
+                update_entry_name_and_parent(mut idx, ei, parent_frn, name_utf8, is_dir)
+                return .RenamedOrMoved
+            }
+            .None => {
+                let _ = insert_live_entry(mut idx, frn, parent_frn, name_utf8, is_dir)
+                return .Created
+            }
+        }
+    }
+
+    if is_create {
+        match idx.lookup_frn(frn) {
+            .Some(ei) => {
+                // Idempotent replay of a file created during initial scan.
+                update_entry_name_and_parent(mut idx, ei, parent_frn, name_utf8, is_dir)
+                return .Updated
+            }
+            .None => {
+                let _ = insert_live_entry(mut idx, frn, parent_frn, name_utf8, is_dir)
+                return .Created
+            }
+        }
+    }
+
+    .Ignored
+}
+
+/// Resolves entries whose parent FRN was not yet present when they arrived in a batch.
+pub fn Index.resolve_pending_parents(mut idx: Index) -> u64 {
+    let pending_n = idx.pending_entry_idxs.len()
+    if pending_n == 0u64 { return 0u64 }
+    let old_idxs = std.mem.replace<Vec<u32>>(mut idx.pending_entry_idxs, Vec.new<u32>())
+    let old_pfrns = std.mem.replace<Vec<u64>>(mut idx.pending_parent_frns, Vec.new<u64>())
+    let changed_dirs: Vec<u32> = Vec.new<u32>()
+    let resolved: u64 = 0u64
+    let i: u64 = 0u64
+    while i < pending_n {
+        let ei = old_idxs[i]
+        let pfrn = old_pfrns[i]
+        let e = idx.entries[ei.to_u64()]
+        if !e.is_deleted() && e.is_unresolved() {
+            match idx.lookup_frn(pfrn) {
+                .Some(pidx) => {
+                    e.parent_idx = pidx
+                    e.flags = e.flags & (0xFFFFu16 ^ FLAG_UNRESOLVED)
+                    idx.entries[ei.to_u64()] = e
+                    if idx.unresolved_count > 0u64 {
+                        idx.unresolved_count -= 1u64
+                    }
+                    if recompute_internal_flag_self(mut idx, ei) && e.is_dir() {
+                        changed_dirs.push(ei)
+                    }
+                    update_entry_rank_flags(mut idx, ei)
+                    resolved += 1u64
+                }
+                .None => {
+                    idx.pending_entry_idxs.push(ei)
+                    idx.pending_parent_frns.push(pfrn)
+                }
+            }
+        }
+        i += 1u64
+    }
+    // Single batched propagation pass instead of K full-table scans!
+    if changed_dirs.len() > 0u64 {
+        let n = idx.entries.len()
+        let ci: u64 = 1u64
+        while ci < n {
+            let cur = idx.entries[ci]
+            if !cur.is_deleted() {
+                let p = cur.parent_idx
+                let depth: u32 = 0u32
+                while depth < 1024u32 && p != ROOT_IDX && p != NO_PARENT && p.to_u64() < n {
+                    let di: u64 = 0u64
+                    let matched = false
+                    while di < changed_dirs.len() {
+                        if p == changed_dirs[di] {
+                            let target_int = idx.entries[p.to_u64()].is_internal()
+                            if cur.is_internal() != target_int {
+                                if target_int {
+                                    cur.flags = cur.flags | FLAG_INTERNAL
+                                    idx.internal_count += 1u64
+                                } else {
+                                    cur.flags = cur.flags & (0xFFFFu16 ^ FLAG_INTERNAL)
+                                    if idx.internal_count > 1u64 { idx.internal_count -= 1u64 }
+                                }
+                                idx.entries[ci] = cur
+                            }
+                            matched = true
+                            break
+                        }
+                        di += 1u64
+                    }
+                    if matched { break }
+                    p = idx.entries[p.to_u64()].parent_idx
+                    depth += 1u32
+                }
+            }
+            ci += 1u64
+        }
+    }
+    resolved
+}
+
+/// Simple iterative bottom-up merge sort (or insertion sort for small runs) on delta entry indices by low 48-bit MFT index.
+priv fn sort_delta_indices(mut order: Vec<u32>, frns: [u64]) {
+    let n = order.len()
+    if n <= 1u64 { return }
+    let tmp = Vec.filled<u32>(n, 0u32)
+    let width: u64 = 1u64
+    while width < n {
+        let left: u64 = 0u64
+        while left < n {
+            let mid = left + width
+            if mid > n { mid = n }
+            let right = left + width * 2u64
+            if right > n { right = n }
+            let a = left
+            let b = mid
+            let dst = left
+            while a < mid && b < right {
+                if frn_mft_index(frns[order[a].to_u64()]) <= frn_mft_index(frns[order[b].to_u64()]) {
+                    tmp[dst] = order[a]
+                    a += 1u64
+                } else {
+                    tmp[dst] = order[b]
+                    b += 1u64
+                }
+                dst += 1u64
+            }
+            while a < mid {
+                tmp[dst] = order[a]
+                a += 1u64
+                dst += 1u64
+            }
+            while b < right {
+                tmp[dst] = order[b]
+                b += 1u64
+                dst += 1u64
+            }
+            left += width * 2u64
+        }
+        let k: u64 = 0u64
+        while k < n {
+            order[k] = tmp[k]
+            k += 1u64
+        }
+        width = width * 2u64
+    }
+}
+
+/// Compacts the live index in O(N + D log D):
+/// - Removes all tombstoned (`FLAG_DELETED`) entries
+/// - Rebuilds a tight contiguous `names` buffer (`dead_name_bytes = 0`)
+/// - Merges live base entries and live delta entries into a single sorted `frns` array
+///   (strictly ascending by low 48-bit MFT record number)
+/// - Remaps every `parent_idx` and resets `frn_map` to empty (`0 B`!).
+pub fn Index.compact(mut idx: Index) {
+    let old_n = idx.entries.len()
+    let base_end = idx.base_frn_count
+    if base_end > old_n { base_end = old_n }
+
+    // Collect live delta indices (usually small) and sort them by low 48-bit MFT index.
+    let delta_live: Vec<u32> = Vec.with_capacity<u32>(old_n - base_end)
+    let di = base_end
+    while di < old_n {
+        if !idx.entries[di].is_deleted() {
+            delta_live.push(di.to_u32())
+        }
+        di += 1u64
+    }
+    sort_delta_indices(mut delta_live, idx.frns.view_of())
+
+    // Build old->new index map and merge base live + delta live sorted by 48-bit MFT index.
+    let old_to_new: Vec<u32> = Vec.filled<u32>(old_n, NO_PARENT)
+    let new_entries: Vec<Entry> = Vec.with_capacity<Entry>(idx.file_count + idx.dir_count)
+    let new_frns: Vec<u64> = Vec.with_capacity<u64>(idx.file_count + idx.dir_count)
+    let live_name_est = if idx.names.len() > idx.dead_name_bytes { idx.names.len() - idx.dead_name_bytes } else { 0u64 }
+    let new_names: Vec<u8> = Vec.with_capacity<u8>(live_name_est)
+
+    // Slot 0 is always volume root.
+    old_to_new[0] = ROOT_IDX
+    new_entries.push(idx.entries[0])
+    new_frns.push(idx.frns[0])
+
+    let bi: u64 = 1u64
+    let dj: u64 = 0u64
+    let dlen = delta_live.len()
+    while bi < base_end || dj < dlen {
+        while bi < base_end && idx.entries[bi].is_deleted() {
+            bi += 1u64
+        }
+        let pick_base = false
+        if bi < base_end && dj < dlen {
+            let bm = frn_mft_index(idx.frns[bi])
+            let dm = frn_mft_index(idx.frns[delta_live[dj].to_u64()])
+            pick_base = bm <= dm
+        } else if bi < base_end {
+            pick_base = true
+        } else if dj >= dlen {
+            break
+        }
+
+        let src_i: u64 = if pick_base {
+            let s = bi
+            bi += 1u64
+            s
+        } else {
+            let s = delta_live[dj].to_u64()
+            dj += 1u64
+            s
+        }
+
+        let e = idx.entries[src_i]
+        let new_off = new_names.len()
+        let start = e.name_off.to_u64()
+        let end = start + e.name_len.to_u64()
+        new_names.push_bytes(idx.names.view_of()[start..end])
+
+        let new_i = new_entries.len().to_u32()
+        old_to_new[src_i] = new_i
+        e.name_off = new_off.to_u32()
+        new_entries.push(e)
+        new_frns.push(idx.frns[src_i])
+    }
+
+    // Remap every live entry's parent_idx using old_to_new.
+    let new_n = new_entries.len()
+    let files: u64 = 0u64
+    let dirs: u64 = 1u64 // root
+    let unresolved: u64 = 0u64
+    let internal_cnt: u64 = 1u64 // root
+    let k: u64 = 1u64
+    while k < new_n {
+        let e = new_entries[k]
+        if e.parent_idx != NO_PARENT && e.parent_idx.to_u64() < old_n {
+            let mapped = old_to_new[e.parent_idx.to_u64()]
+            e.parent_idx = mapped
+            if mapped == NO_PARENT {
+                e.flags = e.flags | FLAG_UNRESOLVED
+            }
+        }
+        new_entries[k] = e
+        if e.is_dir() { dirs += 1u64 } else { files += 1u64 }
+        if e.is_unresolved() { unresolved += 1u64 }
+        if e.is_internal() { internal_cnt += 1u64 }
+        k += 1u64
+    }
+
+    // Remap any still-pending parent entries so none are silently dropped by compaction.
+    let new_pending_idxs: Vec<u32> = Vec.new<u32>()
+    let new_pending_pfrns: Vec<u64> = Vec.new<u64>()
+    let pi: u64 = 0u64
+    while pi < idx.pending_entry_idxs.len() {
+        let old_ei = idx.pending_entry_idxs[pi]
+        if old_ei.to_u64() < old_n {
+            let mapped = old_to_new[old_ei.to_u64()]
+            if mapped != NO_PARENT {
+                new_pending_idxs.push(mapped)
+                new_pending_pfrns.push(idx.pending_parent_frns[pi])
+            }
+        }
+        pi += 1u64
+    }
+
+    // Swap in tight compacted buffers and drop old buffers + delta_map.
+    let new_names_len = new_names.len()
+    let _ = std.mem.replace<Vec<Entry>>(mut idx.entries, move new_entries)
+    let _ = std.mem.replace<Vec<u64>>(mut idx.frns, move new_frns)
+    let _ = std.mem.replace<Vec<u8>>(mut idx.names, move new_names)
+    let _ = std.mem.replace<FrnMap>(mut idx.frn_map, FrnMap.empty())
+    let _ = std.mem.replace<Vec<u32>>(mut idx.pending_entry_idxs, move new_pending_idxs)
+    let _ = std.mem.replace<Vec<u64>>(mut idx.pending_parent_frns, move new_pending_pfrns)
+    let _ = std.mem.replace<Vec<u32>>(mut idx.tail_entry_idxs, Vec.new<u32>())
+
+    idx.base_frn_count = new_n
+    idx.tail_start_off = new_names_len
+    idx.file_count = files
+    idx.dir_count = dirs
+    idx.unresolved_count = unresolved
+    idx.internal_count = internal_cnt
+    idx.dead_name_bytes = 0u64
+    idx.deleted_count = 0u64
+    idx.compactions += 1u64
+}

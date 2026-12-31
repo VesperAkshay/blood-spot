@@ -1,0 +1,5 @@
+namespace hello
+
+test "greeting includes name" {
+    assert greeting("World") == "Hello from Blood 0.0.28 on Windows, World!\n"
+}

@@ -1,0 +1,102 @@
+/// Configurable hotkey parser for Windows `pkg/ui`.
+/// Note: `pkg/ui/win/shell_win.c` maps `ui.Mods` as:
+///   cmd -> MOD_CONTROL, opt -> MOD_ALT, ctrl -> MOD_WIN, shift -> MOD_SHIFT
+namespace spotlight
+
+@derive(Eq)
+pub struct HotkeySpec {
+    pub vk: u32
+    pub mods: ui.Mods
+    pub label: str
+}
+
+priv fn parse_vk(token: str) -> Option<u32> {
+    let lo = std.text.ascii_lower_str(token)
+    if lo == "space" { return .Some(0x20u32) }
+    if lo == "enter" || lo == "return" { return .Some(0x0Du32) }
+    if lo == "tab" { return .Some(0x09u32) }
+    if lo == "slash" { return .Some(0xBFu32) }
+    if lo.len() == 1u64 {
+        let b = lo.byte(0u64)
+        if b >= 'a' && b <= 'z' { return .Some((b - 32u8).to_u32()) }
+        if b >= '0' && b <= '9' { return .Some(b.to_u32()) }
+    }
+    .None
+}
+
+/// Parses a chord string like `"Alt+Space"`, `"Win+Alt+Space"`, `"Ctrl+Shift+Space"`, `"Ctrl+Alt+K"`.
+pub fn parse_hotkey(spec: str) -> Option<HotkeySpec> {
+    let trimmed = spec.trim()
+    if trimmed.len() == 0u64 { return .None }
+    let parts = trimmed.split("+")
+    let use_ctrl = false
+    let use_alt = false
+    let use_win = false
+    let use_shift = false
+    let vk: u32 = 0u32
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let tok = std.text.ascii_lower_str(parts[i].trim())
+        if tok == "ctrl" || tok == "control" {
+            use_ctrl = true
+        } else if tok == "alt" || tok == "opt" || tok == "option" {
+            use_alt = true
+        } else if tok == "win" || tok == "super" || tok == "meta" {
+            use_win = true
+        } else if tok == "shift" {
+            use_shift = true
+        } else {
+            match parse_vk(tok) {
+                .Some(code) => vk = code
+                .None => return .None
+            }
+        }
+        i += 1u64
+    }
+    if vk == 0u32 || (!use_ctrl && !use_alt && !use_win && !use_shift) {
+        return .None
+    }
+    // Map logical Windows modifiers to pkg/ui/win/shell_win.c wire bits.
+    let mods = ui.Mods {
+        cmd: use_ctrl
+        opt: use_alt
+        ctrl: use_win
+        shift: use_shift
+    }
+    .Some(HotkeySpec { vk, mods, label: trimmed.clone() })
+}
+
+pub fn default_hotkey_candidates(configured: Option<str>) -> Vec<HotkeySpec> {
+    let out: Vec<HotkeySpec> = Vec.new<HotkeySpec>()
+    match configured {
+        .Some(s) => {
+            match parse_hotkey(s) {
+                .Some(hs) => out.push(hs)
+                .None => ()
+            }
+        }
+        .None => ()
+    }
+    match parse_hotkey("Alt+Space") { .Some(h) => out.push(h), .None => () }
+    match parse_hotkey("Win+Alt+Space") { .Some(h) => out.push(h), .None => () }
+    match parse_hotkey("Ctrl+Shift+Space") { .Some(h) => out.push(h), .None => () }
+    match parse_hotkey("Ctrl+Alt+K") { .Some(h) => out.push(h), .None => () }
+    out
+}
+
+/// Reads `hotkey=...` from config text if present.
+pub fn read_hotkey_from_config(text: str) -> Option<str> {
+    let lines = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("hotkey=") {
+            let val = line[7u64..line.len()].trim()
+            if val.len() > 0u64 {
+                return .Some(val.clone())
+            }
+        }
+        i += 1u64
+    }
+    .None
+}

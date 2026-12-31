@@ -1,0 +1,229 @@
+namespace index
+
+test "delete then create on same MFT record number with new sequence" {
+    let root_frn: u64 = 0x0005_0000_0000_0005u64
+    let mft50: u64 = 50u64
+    let old_frn: u64 = (1u64 << 48) | mft50
+    let new_frn: u64 = (2u64 << 48) | mft50
+
+    let idx = Index.new('C', root_frn, 8u64, .BSearch)
+    let docs = idx.add_scanned(10u64, root_frn, "Docs", true)
+    let old_file = idx.add_scanned(old_frn, 10u64, "old_version.txt", false)
+    idx.finalize(false)
+
+    // Delete old_frn (seq 1).
+    let d1 = idx.apply_usn_event(old_frn, 10u64, "old_version.txt", USN_DELETE, false)
+    assert d1 is .Deleted
+    assert idx.lookup_frn(old_frn) is .None
+    assert idx.file_count == 0u64
+    assert idx.deleted_count == 1u64
+    assert idx.dead_name_bytes == 15u64
+
+    // Create new_frn (seq 2) reusing SAME 48-bit MFT record number 50.
+    let c1 = idx.apply_usn_event(new_frn, 10u64, "new_version.txt", USN_CREATE, false)
+    assert c1 is .Created
+    assert idx.file_count == 1u64
+
+    // Stale delete targeting old seq 1 MUST NOT delete the new seq 2 file!
+    let d_stale = idx.apply_usn_event(old_frn, 10u64, "old_version.txt", USN_DELETE, false)
+    assert d_stale is .MissingDelete
+    assert idx.file_count == 1u64
+
+    match idx.lookup_frn(new_frn) {
+        .Some(ni) => assert idx.build_path_str(ni) == "C:\\Docs\\new_version.txt"
+        .None => assert false
+    }
+
+    // Search sees ONLY new_version.txt (even BEFORE compaction!).
+    let (h_old, t_old) = idx.search_top20("old_version")
+    assert t_old == 0u64 && h_old.len() == 0u64
+    let (h_new, t_new) = idx.search_top20("new_version")
+    assert t_new == 1u64 && h_new.len() == 1u64
+
+    // Compaction drops the dead seq 1 slot and merges seq 2 cleanly into sorted base frns.
+    idx.compact()
+    assert idx.dead_name_bytes == 0u64
+    assert idx.deleted_count == 0u64
+    assert idx.frn_map.bytes() == 0u64
+    assert idx.file_count == 1u64
+    assert idx.lookup_frn(old_frn) is .None
+    match idx.lookup_frn(new_frn) {
+        .Some(ni) => assert idx.build_path_str(ni) == "C:\\Docs\\new_version.txt"
+        .None => assert false
+    }
+    let _ = docs
+    let _ = old_file
+}
+
+test "folder rename and move updates all child and grandchild paths" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 16u64, .BSearch)
+    let work = idx.add_scanned(10u64, root_frn, "Work", true)
+    let archive = idx.add_scanned(11u64, root_frn, "Archive", true)
+    let proj = idx.add_scanned(20u64, 10u64, "Alpha", true)
+    let sub = idx.add_scanned(30u64, 20u64, "src", true)
+    let file = idx.add_scanned(40u64, 30u64, "main.blood", false)
+    idx.finalize(false)
+
+    // Rename Work\Alpha -> Work\Beta.
+    let r1 = idx.apply_usn_event(20u64, 10u64, "Beta", USN_RENAME_NEW, true)
+    assert r1 is .RenamedOrMoved
+    assert idx.build_path_str(proj) == "C:\\Work\\Beta"
+    assert idx.build_path_str(sub) == "C:\\Work\\Beta\\src"
+    assert idx.build_path_str(file) == "C:\\Work\\Beta\\src\\main.blood"
+
+    // Move Work\Beta -> Archive\Gamma (simultaneous move + rename!).
+    let r2 = idx.apply_usn_event(20u64, 11u64, "Gamma", USN_RENAME_NEW, true)
+    assert r2 is .RenamedOrMoved
+    assert idx.build_path_str(proj) == "C:\\Archive\\Gamma"
+    assert idx.build_path_str(sub) == "C:\\Archive\\Gamma\\src"
+    assert idx.build_path_str(file) == "C:\\Archive\\Gamma\\src\\main.blood"
+
+    // Search finds renamed folder "Gamma" immediately BEFORE compaction.
+    let (hg, tg) = idx.search_top20("gamma")
+    assert tg == 1u64 && hg.len() == 1u64
+    assert idx.build_path_str(hg[0].entry_idx) == "C:\\Archive\\Gamma"
+
+    // Old name "Alpha" must no longer match.
+    let (_, ta) = idx.search_top20("alpha")
+    assert ta == 0u64
+    let _ = work
+    let _ = archive
+}
+
+test "moving folder into and out of recycle bin toggles internal hidden flag" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 16u64, .BSearch)
+    let docs = idx.add_scanned(10u64, root_frn, "Docs", true)
+    let recycle = idx.add_scanned(11u64, root_frn, r"$Recycle.Bin", true)
+    let folder = idx.add_scanned(20u64, 10u64, "TempProj", true)
+    let child = idx.add_scanned(30u64, 20u64, "secret_plan.txt", false)
+    idx.finalize(false)
+
+    let (_, t0) = idx.search_top20("secret_plan")
+    assert t0 == 1u64
+
+    // Move folder into $Recycle.Bin -> child becomes hidden.
+    let _ = idx.apply_usn_event(20u64, 11u64, "TempProj", USN_RENAME_NEW, true)
+    let (_, t1) = idx.search_top20("secret_plan")
+    assert t1 == 0u64
+
+    // Restore folder back to Docs -> child becomes searchable again.
+    let _ = idx.apply_usn_event(20u64, 10u64, "TempProj", USN_RENAME_NEW, true)
+    let (_, t2) = idx.search_top20("secret_plan")
+    assert t2 == 1u64
+    let _ = docs
+    let _ = recycle
+    let _ = folder
+    let _ = child
+}
+
+test "create + rename + delete in a single batch" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 8u64, .BSearch)
+    let dir = idx.add_scanned(10u64, root_frn, "Temp", true)
+    idx.finalize(false)
+
+    // File A: created, then renamed, survives.
+    assert idx.apply_usn_event(100u64, 10u64, "a_tmp.txt", USN_CREATE, false) is .Created
+    assert idx.apply_usn_event(100u64, 10u64, "a_final.txt", USN_RENAME_NEW, false) is .RenamedOrMoved
+    // File B: created, renamed, deleted all in same batch.
+    assert idx.apply_usn_event(101u64, 10u64, "b_tmp.txt", USN_CREATE, false) is .Created
+    assert idx.apply_usn_event(101u64, 10u64, "b_mid.txt", USN_RENAME_NEW, false) is .RenamedOrMoved
+    assert idx.apply_usn_event(101u64, 10u64, "b_mid.txt", USN_DELETE, false) is .Deleted
+    // File C: combined CREATE | DELETE in one record -> never lives.
+    assert idx.apply_usn_event(102u64, 10u64, "c_ephemeral.txt", USN_CREATE | USN_DELETE, false) is .MissingDelete
+    // Replay idempotency: re-applying CREATE for surviving file A updates instead of duplicating.
+    assert idx.apply_usn_event(100u64, 10u64, "a_final.txt", USN_CREATE, false) is .Updated
+
+    assert idx.file_count == 1u64
+    let (h, t) = idx.search_top20("final")
+    assert t == 1u64 && h.len() == 1u64
+    assert idx.build_path_str(h[0].entry_idx) == "C:\\Temp\\a_final.txt"
+    let (_, tb) = idx.search_top20("b_mid")
+    assert tb == 0u64
+    let (_, tc) = idx.search_top20("ephemeral")
+    assert tc == 0u64
+    let _ = dir
+}
+
+test "child arriving before parent resolves cleanly at end of batch" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 8u64, .BSearch)
+    idx.finalize(false)
+
+    // Child arrives before its parent folder exists in the index.
+    let _ = idx.apply_usn_event(200u64, 150u64, "deep.txt", USN_CREATE, false)
+    assert idx.unresolved_count == 1u64
+    let _ = idx.apply_usn_event(150u64, root_frn, "NewDir", USN_CREATE, true)
+    let resolved = idx.resolve_pending_parents()
+    assert resolved == 1u64
+    assert idx.unresolved_count == 0u64
+
+    let (h, t) = idx.search_top20("deep")
+    assert t == 1u64 && h.len() == 1u64
+    assert idx.build_path_str(h[0].entry_idx) == "C:\\NewDir\\deep.txt"
+}
+
+test "journal continuity detects ID change and wrap" {
+    assert check_journal_continuity(100u64, 500i64, 100u64, 400i64)
+    assert check_journal_continuity(100u64, 400i64, 100u64, 400i64)
+    // Journal ID changed (deleted & recreated).
+    assert !check_journal_continuity(100u64, 500i64, 101u64, 0i64)
+    // Journal wrapped past saved USN.
+    assert !check_journal_continuity(100u64, 399i64, 100u64, 400i64)
+}
+
+test "dead bytes trigger compaction and compaction preserves live index" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 8u64, .BSearch)
+    let d = idx.add_scanned(10u64, root_frn, "Folder", true)
+    idx.finalize(false)
+
+    assert !idx.should_compact()
+    idx.dead_name_bytes = COMPACT_MIN_DEAD_BYTES
+    idx.names.push_bytes(Vec.filled<u8>(COMPACT_MIN_DEAD_BYTES, 'x').view_of())
+    assert idx.should_compact()
+
+    idx.dead_name_bytes = 0u64
+    idx.deleted_count = COMPACT_MIN_DELETED_ENTRIES
+    assert idx.should_compact()
+    idx.deleted_count = 0u64
+
+    // Perform real compaction after churn.
+    let _ = idx.apply_usn_event(100u64, 10u64, "keep_me.txt", USN_CREATE, false)
+    let _ = idx.apply_usn_event(101u64, 10u64, "drop_me.txt", USN_CREATE, false)
+    let _ = idx.apply_usn_event(101u64, 10u64, "drop_me.txt", USN_DELETE, false)
+    idx.compact()
+    assert idx.compactions == 1u64
+    assert idx.dead_name_bytes == 0u64
+    assert idx.deleted_count == 0u64
+    assert idx.file_count == 1u64
+    let (h, t) = idx.search_top20("keep_me")
+    assert t == 1u64 && h.len() == 1u64
+    assert idx.build_path_str(h[0].entry_idx) == "C:\\Folder\\keep_me.txt"
+    let _ = d
+}
+
+test "renaming an early base entry never stalls search cursor for later entries" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 32u64, .BSearch)
+    let dir = idx.add_scanned(10u64, root_frn, "Dir", true)
+    let _ = idx.add_scanned(11u64, 10u64, "needle_before.txt", false)
+    let _ = idx.add_scanned(12u64, 10u64, "early_file.txt", false)
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let _ = idx.add_scanned(20u64 + i, 10u64, "needle_after_${i}.txt", false)
+        i += 1u64
+    }
+    idx.finalize(false)
+
+    // Rename early base entry (12) so its new name_off is moved past tail_start_off.
+    assert idx.apply_usn_event(12u64, 10u64, "needle_renamed.txt", USN_RENAME_NEW, false) is .RenamedOrMoved
+
+    // Search MUST find: needle_before (1) + needle_renamed (1) + needle_after_0..9 (10) = 12!
+    let (hits, total) = idx.search_top20("needle")
+    assert total == 12u64
+    assert hits.len() == 12u64
+    let _ = dir
+}

@@ -1,0 +1,586 @@
+/// Native Win32 FFI for read-only NTFS USN scanning and process memory reporting.
+/// All Win32 symbols live in this single `allow_ffi` package.
+namespace win32
+
+/// Win32 constants verified against Windows SDK 10.0.22621.0 headers.
+pub const INVALID_HANDLE_VALUE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const GENERIC_READ: u32 = 0x8000_0000u32
+pub const FILE_SHARE_READ: u32 = 0x0000_0001u32
+pub const FILE_SHARE_WRITE: u32 = 0x0000_0002u32
+pub const FILE_SHARE_DELETE: u32 = 0x0000_0004u32
+pub const FILE_SHARE_ALL: u32 = 0x0000_0007u32
+pub const OPEN_EXISTING: u32 = 3u32
+pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000u32
+pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010u32
+
+pub const ERROR_ACCESS_DENIED: u32 = 5u32
+pub const ERROR_HANDLE_EOF: u32 = 38u32
+pub const ERROR_JOURNAL_DELETE_IN_PROGRESS: u32 = 1178u32
+pub const ERROR_JOURNAL_NOT_ACTIVE: u32 = 1179u32
+pub const ERROR_JOURNAL_ENTRY_DELETED: u32 = 1181u32
+
+/// USN reason flags verified against Windows SDK 10.0.22621.0 `winioctl.h`.
+pub const USN_REASON_FILE_CREATE: u32 = 0x0000_0100u32
+pub const USN_REASON_FILE_DELETE: u32 = 0x0000_0200u32
+pub const USN_REASON_RENAME_OLD_NAME: u32 = 0x0000_1000u32
+pub const USN_REASON_RENAME_NEW_NAME: u32 = 0x0000_2000u32
+pub const USN_REASON_CLOSE: u32 = 0x8000_0000u32
+pub const SPOTLIGHT_REASON_MASK: u32 = 0x0000_2300u32 // CREATE | DELETE | RENAME_NEW_NAME
+
+/// `CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 44, METHOD_NEITHER, FILE_ANY_ACCESS)`
+pub const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3u32
+/// `CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 46, METHOD_NEITHER, FILE_ANY_ACCESS)`
+pub const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BBu32
+/// `CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 61, METHOD_BUFFERED, FILE_ANY_ACCESS)`
+pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4u32
+
+@derive(Copy)
+pub struct JournalInfo {
+    pub journal_id: u64
+    pub first_usn: i64
+    pub next_usn: i64
+    pub lowest_valid_usn: i64
+    pub max_usn: i64
+    pub max_size: u64
+    pub alloc_delta: u64
+}
+
+@derive(Copy)
+pub struct ProcessMemory {
+    pub peak_working_set_bytes: u64
+    pub working_set_bytes: u64
+    pub private_bytes: u64
+    pub peak_private_bytes: u64
+    pub private_working_set_bytes: u64
+    pub has_private_ws: bool
+}
+
+@derive(Copy)
+pub struct UsnRecordView {
+    pub record_len: u32
+    pub major_version: u16
+    pub frn: u64
+    pub parent_frn: u64
+    pub usn: i64
+    pub reason: u32
+    pub attrs: u32
+    pub name_off: u16
+    pub name_len: u16
+}
+
+@derive(Copy)
+pub struct ProcessTimes {
+    pub kernel_100ns: u64
+    pub user_100ns: u64
+}
+
+pub enum WinError {
+    InvalidDrive
+    AccessDenied
+    NotNtfs { fs_name: str }
+    JournalUnavailable { code: u32 }
+    JournalWrapped { code: u32 }
+    OpenFailed { code: u32 }
+    IoFailed { code: u32 }
+}
+
+@target(os: "windows")
+pub shareable extern service Kernel32 {
+    fn create_file_w(
+        @ptr name: [u16],
+        access: u32,
+        share: u32,
+        security: u64,
+        creation: u32,
+        flags: u32,
+        template: u64,
+    ) -> u64 = "CreateFileW"
+
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+
+    fn device_io_control(
+        device: u64,
+        code: u32,
+        @ptr in_buf: Option<[u8]>,
+        in_size: u32,
+        @ptr mut out_buf: [u8],
+        out_size: u32,
+        mut bytes_returned: u32,
+        overlapped: u64,
+    ) -> i32 = "DeviceIoControl"
+
+    fn get_last_error() -> u32 = "GetLastError"
+
+    fn get_file_info_by_handle(
+        handle: u64,
+        @ptr mut info_buf: [u8],
+    ) -> i32 = "GetFileInformationByHandle"
+
+    fn get_current_process() -> u64 = "GetCurrentProcess"
+
+    fn get_process_times(
+        process: u64,
+        @ptr mut creation: [u8],
+        @ptr mut exit_t: [u8],
+        @ptr mut kernel: [u8],
+        @ptr mut user: [u8],
+    ) -> i32 = "GetProcessTimes"
+
+    fn get_process_memory_info(
+        process: u64,
+        @ptr mut counters: [u8],
+        cb: u32,
+    ) -> i32 = "K32GetProcessMemoryInfo"
+
+    fn get_volume_information_w(
+        @ptr root_path: [u16],
+        @ptr mut vol_name: [u16],
+        vol_name_len: u32,
+        mut serial: u32,
+        mut max_comp_len: u32,
+        mut flags: u32,
+        @ptr mut fs_name: [u16],
+        fs_name_len: u32,
+    ) -> i32 = "GetVolumeInformationW"
+
+    fn sleep(ms: u32) = "Sleep"
+}
+
+// ============================================================================
+// Pure little-endian decoding and UTF-16LE <-> UTF-8 helpers (unit-testable)
+// ============================================================================
+
+@overflow(wrap)
+pub fn read_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8)
+}
+
+@overflow(wrap)
+pub fn read_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+@overflow(wrap)
+pub fn read_u64_le(b: [u8], off: u64) -> u64 {
+    read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4u64).to_u64() << 32)
+}
+
+pub fn read_i64_le(b: [u8], off: u64) -> i64 {
+    read_u64_le(b, off).to_i64()
+}
+
+@overflow(wrap)
+pub fn write_u32_le(mut b: [u8], off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24) & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+pub fn write_u64_le(mut b: [u8], off: u64, v: u64) {
+    write_u32_le(mut b, off, (v & 0xFFFF_FFFFu64).to_u32())
+    write_u32_le(mut b, off + 4u64, ((v >> 32) & 0xFFFF_FFFFu64).to_u32())
+}
+
+pub fn write_i64_le(mut b: [u8], off: u64, v: i64) {
+    write_u64_le(mut b, off, v.to_u64())
+}
+
+/// Decodes `USN_JOURNAL_DATA_V0` (56 bytes) from `buf`.
+pub fn parse_journal_data_v0(b: [u8]) -> Option<JournalInfo> {
+    if b.len() < 56u64 { return .None }
+    .Some(JournalInfo {
+        journal_id: read_u64_le(b, 0u64)
+        first_usn: read_i64_le(b, 8u64)
+        next_usn: read_i64_le(b, 16u64)
+        lowest_valid_usn: read_i64_le(b, 24u64)
+        max_usn: read_i64_le(b, 32u64)
+        max_size: read_u64_le(b, 40u64)
+        alloc_delta: read_u64_le(b, 48u64)
+    })
+}
+
+/// Decodes `PROCESS_MEMORY_COUNTERS` (72 bytes) or `PROCESS_MEMORY_COUNTERS_EX2` (96 bytes) on x86-64.
+pub fn parse_process_memory_counters(b: [u8]) -> Option<ProcessMemory> {
+    if b.len() < 72u64 { return .None }
+    let has_pws = b.len() >= 96u64
+    let pws = if has_pws { read_u64_le(b, 80u64) } else { 0u64 }
+    .Some(ProcessMemory {
+        peak_working_set_bytes: read_u64_le(b, 8u64)
+        working_set_bytes: read_u64_le(b, 16u64)
+        private_bytes: read_u64_le(b, 56u64)
+        peak_private_bytes: read_u64_le(b, 64u64)
+        private_working_set_bytes: pws
+        has_private_ws: has_pws
+    })
+}
+
+/// Parses one `USN_RECORD_V2` header at `b[off..]` (validating version and bounds).
+pub fn parse_usn_record_v2(b: [u8], off: u64, limit: u64) -> Option<UsnRecordView> {
+    if off >= limit || limit - off < 60u64 { return .None }
+    let rec_len = read_u32_le(b, off)
+    if rec_len < 60u32 || rec_len.to_u64() > limit - off { return .None }
+    let major = read_u16_le(b, off + 4u64)
+    if major != 2u16 { return .None }
+    let name_len = read_u16_le(b, off + 56u64)
+    let name_off = read_u16_le(b, off + 58u64)
+    if name_off.to_u64() + name_len.to_u64() > rec_len.to_u64() { return .None }
+    if (name_len & 1u16) != 0u16 { return .None }
+    .Some(UsnRecordView {
+        record_len: rec_len
+        major_version: major
+        frn: read_u64_le(b, off + 8u64)
+        parent_frn: read_u64_le(b, off + 16u64)
+        usn: read_i64_le(b, off + 24u64)
+        reason: read_u32_le(b, off + 40u64)
+        attrs: read_u32_le(b, off + 52u64)
+        name_off
+        name_len
+    })
+}
+
+/// Encodes one Unicode scalar value (guaranteed valid) into UTF-8 bytes appended to `out`.
+@overflow(wrap)
+priv fn push_utf8_scalar(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80u32 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push((0xC0u32 | (cp >> 6)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x1_0000u32 {
+        out.push((0xE0u32 | (cp >> 12)).to_u8())
+        out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push((0xF0u32 | (cp >> 18)).to_u8())
+        out.push((0x80u32 | ((cp >> 12) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Decodes UTF-16LE bytes `src[start..start+byte_len]` into UTF-8 appended to `out` (replaces lone surrogates with U+FFFD).
+@overflow(wrap)
+pub fn utf16le_to_utf8(src: [u8], start: u64, byte_len: u64, mut out: Vec<u8>) {
+    out.clear()
+    let i: u64 = 0u64
+    while i + 1u64 < byte_len {
+        let u = read_u16_le(src, start + i).to_u32()
+        i += 2u64
+        if u >= 0xD800u32 && u <= 0xDBFFu32 {
+            if i + 1u64 < byte_len {
+                let lo = read_u16_le(src, start + i).to_u32()
+                if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                    i += 2u64
+                    let cp = 0x1_0000u32 + (((u - 0xD800u32) << 10) | (lo - 0xDC00u32))
+                    push_utf8_scalar(mut out, cp)
+                } else {
+                    push_utf8_scalar(mut out, 0xFFFDu32)
+                }
+            } else {
+                push_utf8_scalar(mut out, 0xFFFDu32)
+            }
+        } else if u >= 0xDC00u32 && u <= 0xDFFFu32 {
+            push_utf8_scalar(mut out, 0xFFFDu32)
+        } else {
+            push_utf8_scalar(mut out, u)
+        }
+    }
+}
+
+/// Builds NUL-terminated UTF-16 `\\.\X:` volume path.
+pub fn volume_device_path_w(drive: u8) -> [u16; 7] {
+    [92u16, 92u16, 46u16, 92u16, drive.to_u16(), 58u16, 0u16]
+}
+
+/// Builds NUL-terminated UTF-16 `X:\` root path.
+pub fn volume_root_path_w(drive: u8) -> [u16; 4] {
+    [drive.to_u16(), 58u16, 92u16, 0u16]
+}
+
+/// Normalizes an ASCII drive letter to uppercase (`A`..`Z`), returning `None` if invalid.
+pub fn normalize_drive_letter(ch: u8) -> Option<u8> {
+    if ch >= 'A' && ch <= 'Z' { return .Some(ch) }
+    if ch >= 'a' && ch <= 'z' { return .Some(ch - 32u8) }
+    .None
+}
+
+// ============================================================================
+// Native Win32 wrappers (guarded by target_os() == 2u8)
+// ============================================================================
+
+/// Returns current process memory counters (including Task Manager's `PrivateWorkingSetSize` on Win10/11).
+pub fn query_process_memory() -> Option<ProcessMemory> needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return .None }
+    let proc = Kernel32.get_current_process()
+    let buf_ex2: [u8; 96] = [0u8; 96]
+    write_u32_le(mut buf_ex2, 0u64, 96u32)
+    let ok2 = Kernel32.get_process_memory_info(proc, mut buf_ex2, 96u32)
+    if ok2 != 0 {
+        return parse_process_memory_counters(buf_ex2)
+    }
+    let buf: [u8; 72] = [0u8; 72]
+    write_u32_le(mut buf, 0u64, 72u32)
+    let ok = Kernel32.get_process_memory_info(proc, mut buf, 72u32)
+    if ok == 0 { return .None }
+    parse_process_memory_counters(buf)
+}
+
+/// Queries the filesystem name (e.g. `"NTFS"`) of `drive:\`.
+pub fn volume_fs_name(drive: u8) -> str needs { Kernel32 } fails { WinError } {
+    if std.os.target_os() != 2u8 {
+        fail WinError.OpenFailed { code: 0u32 }
+    }
+    let upper = match normalize_drive_letter(drive) {
+        .Some(c) => c
+        .None => fail WinError.InvalidDrive
+    }
+    let root: [u16; 4] = [upper.to_u16(), 58u16, 92u16, 0u16]
+    let vol_name: [u16; 64] = [0u16; 64]
+    let fs_name: [u16; 32] = [0u16; 32]
+    let serial: u32 = 0u32
+    let max_comp: u32 = 0u32
+    let flags: u32 = 0u32
+    let ok = Kernel32.get_volume_information_w(
+        root,
+        mut vol_name,
+        64u32,
+        mut serial,
+        mut max_comp,
+        mut flags,
+        mut fs_name,
+        32u32,
+    )
+    if ok == 0 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_ACCESS_DENIED { fail WinError.AccessDenied }
+        fail WinError.OpenFailed { code: err }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(16u64)
+    let i: u64 = 0u64
+    while i < 32u64 && fs_name[i] != 0u16 {
+        let ch = fs_name[i]
+        if ch < 128u16 { out.push(ch.to_u8()) }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Queries the NTFS root directory's 64-bit File Reference Number (falls back to `5` if unavailable).
+pub fn query_root_frn(drive: u8) -> u64 needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return 0x0005_0000_0000_0005u64 }
+    let upper = match normalize_drive_letter(drive) {
+        .Some(c) => c
+        .None => return 0x0005_0000_0000_0005u64
+    }
+    let path: [u16; 8] = [92u16, 92u16, 63u16, 92u16, upper.to_u16(), 58u16, 92u16, 0u16]
+    let h = Kernel32.create_file_w(
+        path,
+        0u32,
+        FILE_SHARE_ALL,
+        0u64,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        0u64,
+    )
+    if h == INVALID_HANDLE_VALUE || h == 0u64 {
+        return 0x0005_0000_0000_0005u64
+    }
+    defer { let _ = Kernel32.close_handle(h) }
+    let info: [u8; 64] = [0u8; 64]
+    let ok = Kernel32.get_file_info_by_handle(h, mut info)
+    if ok == 0 {
+        return 0x0005_0000_0000_0005u64
+    }
+    // BY_HANDLE_FILE_INFORMATION: nFileIndexHigh @ 44, nFileIndexLow @ 48
+    let hi = read_u32_le(info, 44u64).to_u64()
+    let lo = read_u32_le(info, 48u64).to_u64()
+    (hi << 32) | lo
+}
+
+/// Strictly read-only handle to an NTFS volume (`\\.\X:`).
+pub struct VolumeHandle {
+    priv raw: u64
+    pub drive: u8
+}
+
+pub fn VolumeHandle.open_read_only(drive: u8) -> VolumeHandle needs { Kernel32 } fails { WinError } {
+    if std.os.target_os() != 2u8 {
+        fail WinError.OpenFailed { code: 0u32 }
+    }
+    let upper = match normalize_drive_letter(drive) {
+        .Some(c) => c
+        .None => fail WinError.InvalidDrive
+    }
+    let fs = volume_fs_name(upper)?
+    if fs != "NTFS" {
+        fail WinError.NotNtfs { fs_name: fs }
+    }
+    let dev: [u16; 7] = [92u16, 92u16, 46u16, 92u16, upper.to_u16(), 58u16, 0u16]
+    // Strictly GENERIC_READ — never requests write access.
+    let h = Kernel32.create_file_w(
+        dev,
+        GENERIC_READ,
+        FILE_SHARE_ALL,
+        0u64,
+        OPEN_EXISTING,
+        0u32,
+        0u64,
+    )
+    if h == INVALID_HANDLE_VALUE || h == 0u64 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_ACCESS_DENIED {
+            fail WinError.AccessDenied
+        }
+        fail WinError.OpenFailed { code: err }
+    }
+    VolumeHandle { raw: h, drive: upper }
+}
+
+pub fn VolumeHandle.close(move vh: VolumeHandle) needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return }
+    if vh.raw != 0u64 && vh.raw != INVALID_HANDLE_VALUE {
+        let _ = Kernel32.close_handle(vh.raw)
+    }
+}
+
+pub fn VolumeHandle.query_journal(vh: VolumeHandle) -> JournalInfo needs { Kernel32 } fails { WinError } {
+    if std.os.target_os() != 2u8 {
+        fail WinError.IoFailed { code: 0u32 }
+    }
+    let out: [u8; 64] = [0u8; 64]
+    let returned: u32 = 0u32
+    let ok = Kernel32.device_io_control(
+        vh.raw,
+        FSCTL_QUERY_USN_JOURNAL,
+        Option<[u8]>.None,
+        0u32,
+        mut out,
+        64u32,
+        mut returned,
+        0u64,
+    )
+    if ok == 0 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_ACCESS_DENIED { fail WinError.AccessDenied }
+        if err == ERROR_JOURNAL_NOT_ACTIVE || err == ERROR_JOURNAL_DELETE_IN_PROGRESS {
+            fail WinError.JournalUnavailable { code: err }
+        }
+        fail WinError.IoFailed { code: err }
+    }
+    match parse_journal_data_v0(out) {
+        .Some(j) => j
+        .None => fail WinError.IoFailed { code: 0u32 }
+    }
+}
+
+/// Returns current process kernel + user CPU time in 100-ns units (`GetProcessTimes`).
+pub fn query_process_times() -> Option<ProcessTimes> needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return .None }
+    let proc = Kernel32.get_current_process()
+    let c: [u8; 8] = [0u8; 8]
+    let e: [u8; 8] = [0u8; 8]
+    let k: [u8; 8] = [0u8; 8]
+    let u: [u8; 8] = [0u8; 8]
+    let ok = Kernel32.get_process_times(proc, mut c, mut e, mut k, mut u)
+    if ok == 0 { return .None }
+    .Some(ProcessTimes {
+        kernel_100ns: read_u64_le(k, 0u64)
+        user_100ns: read_u64_le(u, 0u64)
+    })
+}
+
+/// Sleeps the current thread for `ms` milliseconds (`0%` CPU).
+pub fn sleep_ms(ms: u32) needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return }
+    Kernel32.sleep(ms)
+}
+
+/// Calls `FSCTL_READ_USN_JOURNAL` non-blocking (`BytesToWaitFor=0, Timeout=0`).
+/// On success (`ret >= 8`), bytes `0..8` contain the next `StartUsn` (`i64`), and bytes `8..ret`
+/// contain packed `USN_RECORD_V2` entries.
+/// Fails with `WinError.JournalWrapped` (`1181`) or `WinError.JournalUnavailable` (`1178`/`1179`)
+/// when a full rescan is required.
+pub fn VolumeHandle.read_usn_chunk(
+    vh: VolumeHandle,
+    start_usn: i64,
+    journal_id: u64,
+    reason_mask: u32,
+    mut out_buf: [u8],
+) -> u32 needs { Kernel32 } fails { WinError } {
+    if std.os.target_os() != 2u8 {
+        fail WinError.IoFailed { code: 0u32 }
+    }
+    let ruj: [u8; 40] = [0u8; 40]
+    write_i64_le(mut ruj, 0u64, start_usn)
+    write_u32_le(mut ruj, 8u64, reason_mask)
+    write_u32_le(mut ruj, 12u64, 0u32) // ReturnOnlyOnClose = 0 (instant visibility)
+    write_u64_le(mut ruj, 16u64, 0u64) // Timeout = 0
+    write_u64_le(mut ruj, 24u64, 0u64) // BytesToWaitFor = 0 (return immediately)
+    write_u64_le(mut ruj, 32u64, journal_id)
+    let returned: u32 = 0u32
+    let ok = Kernel32.device_io_control(
+        vh.raw,
+        FSCTL_READ_USN_JOURNAL,
+        .Some(ruj),
+        40u32,
+        mut out_buf,
+        out_buf.len().to_u32(),
+        mut returned,
+        0u64,
+    )
+    if ok == 0 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_HANDLE_EOF { return 0u32 }
+        if err == ERROR_ACCESS_DENIED { fail WinError.AccessDenied }
+        if err == ERROR_JOURNAL_ENTRY_DELETED { fail WinError.JournalWrapped { code: err } }
+        if err == ERROR_JOURNAL_NOT_ACTIVE || err == ERROR_JOURNAL_DELETE_IN_PROGRESS {
+            fail WinError.JournalUnavailable { code: err }
+        }
+        fail WinError.IoFailed { code: err }
+    }
+    returned
+}
+
+/// Calls `FSCTL_ENUM_USN_DATA` repeatedly into caller-supplied `buf` (returns bytes written, or `0` at EOF).
+/// On success (`ret >= 8`), bytes `0..8` contain the next `StartFileReferenceNumber`, and bytes `8..ret`
+/// contain packed `USN_RECORD_V2` entries.
+pub fn VolumeHandle.enum_usn_chunk(
+    vh: VolumeHandle,
+    start_frn: u64,
+    low_usn: i64,
+    high_usn: i64,
+    mut out_buf: [u8],
+) -> u32 needs { Kernel32 } fails { WinError } {
+    if std.os.target_os() != 2u8 {
+        fail WinError.IoFailed { code: 0u32 }
+    }
+    let med: [u8; 24] = [0u8; 24]
+    write_u64_le(mut med, 0u64, start_frn)
+    write_i64_le(mut med, 8u64, low_usn)
+    write_i64_le(mut med, 16u64, high_usn)
+    let returned: u32 = 0u32
+    let ok = Kernel32.device_io_control(
+        vh.raw,
+        FSCTL_ENUM_USN_DATA,
+        .Some(med),
+        24u32,
+        mut out_buf,
+        out_buf.len().to_u32(),
+        mut returned,
+        0u64,
+    )
+    if ok == 0 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_HANDLE_EOF {
+            return 0u32
+        }
+        if err == ERROR_ACCESS_DENIED { fail WinError.AccessDenied }
+        fail WinError.IoFailed { code: err }
+    }
+    returned
+}

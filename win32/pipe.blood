@@ -1,0 +1,744 @@
+/// Win32 Named Pipe IPC (user-SID-only DACL, PIPE_REJECT_REMOTE_CLIENTS,
+/// FILE_FLAG_FIRST_PIPE_INSTANCE, overlapped accept + non-blocking peek/read)
+/// and client-side server elevation + same-user-SID verification.
+/// Zero `std.Unsafe` required!
+namespace win32
+
+pub const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003u32
+pub const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000u32
+pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000u32
+pub const PIPE_TYPE_BYTE: u32 = 0x0000_0000u32
+pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000u32
+pub const PIPE_WAIT: u32 = 0x0000_0000u32
+pub const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008u32
+pub const GENERIC_WRITE: u32 = 0x4000_0000u32
+pub const GENERIC_RW: u32 = 0xC000_0000u32
+
+pub const TOKEN_QUERY: u32 = 0x0008u32
+pub const TOKEN_USER_CLASS: u32 = 1u32
+pub const TOKEN_ELEVATION_CLASS: u32 = 20u32
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000u32
+pub const SDDL_REVISION_1: u32 = 1u32
+
+pub const ERROR_BROKEN_PIPE: u32 = 109u32
+pub const ERROR_PIPE_BUSY: u32 = 231u32
+pub const ERROR_NO_DATA: u32 = 232u32
+pub const ERROR_MORE_DATA: u32 = 234u32
+pub const ERROR_PIPE_CONNECTED: u32 = 535u32
+pub const ERROR_IO_INCOMPLETE: u32 = 996u32
+pub const ERROR_IO_PENDING: u32 = 997u32
+pub const WAIT_TIMEOUT: u32 = 258u32
+
+pub const PIPE_SLOT_COUNT: u64 = 4u64
+pub const PIPE_CLIENT_TIMEOUT_NS: u64 = 1_000_000_000u64 // 1s deadline for partial/stuck requests
+
+pub enum PipeError {
+    SecurityFailed { code: u32 }
+    SquattedOrDenied { code: u32 }
+    CreateFailed { code: u32 }
+    ConnectFailed { code: u32 }
+    ServerNotElevated
+    ServerWrongUser
+    VerifyFailed { code: u32 }
+    IoFailed { code: u32 }
+}
+
+@target(os: "windows")
+pub shareable extern service PipeWin32 {
+    fn create_named_pipe_w(
+        @ptr name: [u16],
+        open_mode: u32,
+        pipe_mode: u32,
+        max_instances: u32,
+        out_buf_size: u32,
+        in_buf_size: u32,
+        default_timeout: u32,
+        @ptr sec_attrs: Option<[u8]>,
+    ) -> u64 = "CreateNamedPipeW"
+
+    fn connect_named_pipe(pipe: u64, @ptr ov: [u8]) -> i32 = "ConnectNamedPipe"
+    fn disconnect_named_pipe(pipe: u64) -> i32 = "DisconnectNamedPipe"
+
+    fn peek_named_pipe_avail(
+        pipe: u64,
+        buf: u64,
+        buf_size: u32,
+        mut bytes_read: u32,
+        mut total_avail: u32,
+        mut bytes_left: u32,
+    ) -> i32 = "PeekNamedPipe"
+
+    fn peek_named_pipe_buf(
+        pipe: u64,
+        @ptr mut buf: [u8],
+        buf_size: u32,
+        mut bytes_read: u32,
+        mut total_avail: u32,
+        mut bytes_left: u32,
+    ) -> i32 = "PeekNamedPipe"
+
+    fn read_file(
+        h: u64,
+        @ptr mut buf: [u8],
+        to_read: u32,
+        mut read_out: u32,
+        ov: u64,
+    ) -> i32 = "ReadFile"
+
+    fn read_file_ov(
+        h: u64,
+        @ptr mut buf: [u8],
+        to_read: u32,
+        mut read_out: u32,
+        @ptr ov: [u8],
+    ) -> i32 = "ReadFile"
+
+    fn write_file(
+        h: u64,
+        @ptr buf: [u8],
+        to_write: u32,
+        mut written_out: u32,
+        ov: u64,
+    ) -> i32 = "WriteFile"
+
+    fn write_file_ov(
+        h: u64,
+        @ptr buf: [u8],
+        to_write: u32,
+        mut written_out: u32,
+        @ptr ov: [u8],
+    ) -> i32 = "WriteFile"
+
+    fn create_event_w(sec: u64, manual_reset: i32, init_state: i32, name: u64) -> u64 = "CreateEventW"
+    fn reset_event(ev: u64) -> i32 = "ResetEvent"
+    fn wait_for_single_object(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn wait_for_multiple_objects(count: u32, @ptr handles: [u64], wait_all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    fn get_overlapped_result(h: u64, @ptr ov: [u8], mut bytes_transferred: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    fn cancel_io(h: u64) -> i32 = "CancelIo"
+
+    fn get_pipe_server_pid(pipe: u64, mut pid: u32) -> i32 = "GetNamedPipeServerProcessId"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn local_free(mem: u64) -> u64 = "LocalFree"
+    fn lstrlen_w(ptr: u64) -> i32 = "lstrlenW"
+    fn lstrcpyn_w(@ptr mut dst: [u16], src_ptr: u64, max_chars: i32) -> u64 = "lstrcpynW"
+
+    fn open_process_token(proc: u64, access: u32, mut tok: u64) -> i32 = "OpenProcessToken"
+    fn get_token_info(tok: u64, cls: u32, @ptr mut buf: [u8], len: u32, mut ret_len: u32) -> i32 = "GetTokenInformation"
+    fn convert_sid_to_string_sid_w(sid_ptr: u64, mut out_str_ptr: u64) -> i32 = "ConvertSidToStringSidW"
+    fn convert_sddl_to_sd(
+        @ptr sddl: [u16],
+        rev: u32,
+        mut out_sd: u64,
+        mut out_size: u32,
+    ) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+}
+
+/// Converts an ASCII/UTF-8 string to NUL-terminated UTF-16LE `Vec<u16>`.
+pub fn to_wide_nul(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity<u16>(s.len() + 1u64)
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 128u8 {
+            out.push(b.to_u16())
+        }
+        i += 1u64
+    }
+    out.push(0u16)
+    out
+}
+
+/// Builds the SDDL restricting pipe access strictly to `sid` (protected DACL, no inheritance).
+pub fn user_only_pipe_sddl(sid: str) -> str {
+    "D:P(A;;GA;;;$sid)"
+}
+
+/// Queries the string SID (e.g. `S-1-5-21-...`) of a process's `TokenUser`.
+pub fn process_user_sid(proc_handle: u64) -> str needs { Kernel32, PipeWin32 } fails { PipeError } {
+    if std.os.target_os() != 2u8 {
+        fail PipeError.VerifyFailed { code: 0u32 }
+    }
+    let tok: u64 = 0u64
+    if PipeWin32.open_process_token(proc_handle, TOKEN_QUERY, mut tok) == 0 {
+        fail PipeError.VerifyFailed { code: Kernel32.get_last_error() }
+    }
+    defer { let _ = Kernel32.close_handle(tok) }
+
+    let buf: [u8; 128] = [0u8; 128]
+    let ret: u32 = 0u32
+    if PipeWin32.get_token_info(tok, TOKEN_USER_CLASS, mut buf, 128u32, mut ret) == 0 {
+        fail PipeError.VerifyFailed { code: Kernel32.get_last_error() }
+    }
+    // TOKEN_USER.User.Sid is a PSID pointer at offset 0.
+    let psid = read_u64_le(buf, 0u64)
+    if psid == 0u64 {
+        fail PipeError.VerifyFailed { code: 0u32 }
+    }
+    let sid_wptr: u64 = 0u64
+    if PipeWin32.convert_sid_to_string_sid_w(psid, mut sid_wptr) == 0 || sid_wptr == 0u64 {
+        fail PipeError.VerifyFailed { code: Kernel32.get_last_error() }
+    }
+    defer { let _ = PipeWin32.local_free(sid_wptr) }
+
+    let wlen = PipeWin32.lstrlen_w(sid_wptr)
+    if wlen <= 0 || wlen >= 255 {
+        fail PipeError.VerifyFailed { code: 0u32 }
+    }
+    let dst: [u16; 256] = [0u16; 256]
+    let _ = PipeWin32.lstrcpyn_w(mut dst, sid_wptr, wlen + 1)
+    let out: Vec<u8> = Vec.with_capacity<u8>(wlen.to_u64())
+    let i: u64 = 0u64
+    while i < wlen.to_u64() && dst[i] != 0u16 {
+        let ch = dst[i]
+        if ch < 128u16 { out.push(ch.to_u8()) }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Returns `true` if `proc_handle`'s token is elevated (`TokenElevation != 0`).
+pub fn is_process_elevated(proc_handle: u64) -> bool needs { Kernel32, PipeWin32 } fails { PipeError } {
+    if std.os.target_os() != 2u8 { return false }
+    let tok: u64 = 0u64
+    if PipeWin32.open_process_token(proc_handle, TOKEN_QUERY, mut tok) == 0 {
+        fail PipeError.VerifyFailed { code: Kernel32.get_last_error() }
+    }
+    defer { let _ = Kernel32.close_handle(tok) }
+
+    let buf: [u8; 4] = [0u8; 4]
+    let ret: u32 = 0u32
+    if PipeWin32.get_token_info(tok, TOKEN_ELEVATION_CLASS, mut buf, 4u32, mut ret) == 0 {
+        fail PipeError.VerifyFailed { code: Kernel32.get_last_error() }
+    }
+    read_u32_le(buf, 0u64) != 0u32
+}
+
+pub fn current_user_sid() -> str needs { Kernel32, PipeWin32 } fails { PipeError } {
+    process_user_sid(Kernel32.get_current_process())?
+}
+
+pub fn is_current_process_elevated() -> bool needs { Kernel32, PipeWin32 } fails { PipeError } {
+    is_process_elevated(Kernel32.get_current_process())?
+}
+
+/// Creates a protected user-SID-only SECURITY_DESCRIPTOR (caller frees with `local_free`).
+priv fn alloc_user_only_sd(sddl: str) -> u64 needs { Kernel32, PipeWin32 } fails { PipeError } {
+    let w = to_wide_nul(sddl)
+    let sd_ptr: u64 = 0u64
+    let sd_sz: u32 = 0u32
+    if PipeWin32.convert_sddl_to_sd(w.view_of(), SDDL_REVISION_1, mut sd_ptr, mut sd_sz) == 0 || sd_ptr == 0u64 {
+        fail PipeError.SecurityFailed { code: Kernel32.get_last_error() }
+    }
+    sd_ptr
+}
+
+pub struct PipeRead {
+    pub slot: u64
+    pub payload: Vec<u8>
+}
+
+/// Non-blocking multi-instance named pipe server with user-only DACL, `PIPE_REJECT_REMOTE_CLIENTS`,
+/// `FILE_FLAG_FIRST_PIPE_INSTANCE`, overlapped accept (0% idle CPU), and 1s stuck-client timeout.
+pub struct PipeServer {
+    handles: Vec<u64>
+    events: Vec<u64>
+    /// Four heap-stable 32-byte OVERLAPPED buffers (never resized after creation).
+    ov0: Vec<u8>
+    ov1: Vec<u8>
+    ov2: Vec<u8>
+    ov3: Vec<u8>
+    /// Slot states: 0 = Listening (pending overlapped connect), 1 = Connected (awaiting request),
+    /// 2 = Draining (response written; wait for client close or 500 ms before DisconnectNamedPipe).
+    states: Vec<u8>
+    connected_at_ns: Vec<u64>
+    pub user_sid: str
+    pub sddl: str
+    pub timed_out_clients: u64
+    pub rejected_frames: u64
+}
+
+priv fn arm_connect(pipe: u64, ev: u64, mut ov: Vec<u8>) -> u8 needs { Kernel32, PipeWin32 } {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        ov[i] = 0u8
+        i += 1u64
+    }
+    // OVERLAPPED.hEvent is at offset 24 on x86-64.
+    let s = ov.view_of_mut()
+    write_u64_le(mut s, 24u64, ev)
+    let _ = PipeWin32.reset_event(ev)
+    let ok = PipeWin32.connect_named_pipe(pipe, ov.view_of())
+    if ok != 0 {
+        return 1u8 // connected immediately
+    }
+    let err = Kernel32.get_last_error()
+    if err == ERROR_PIPE_CONNECTED {
+        return 1u8
+    }
+    if err == ERROR_IO_PENDING {
+        return 0u8 // listening asynchronously
+    }
+    0u8
+}
+
+pub fn PipeServer.create(pipe_name: str, max_msg_bytes: u32) -> PipeServer needs { Kernel32, PipeWin32 } fails { PipeError } {
+    if std.os.target_os() != 2u8 {
+        fail PipeError.CreateFailed { code: 0u32 }
+    }
+    let sid = current_user_sid()?
+    let sddl = user_only_pipe_sddl(sid)
+    let sd_ptr = alloc_user_only_sd(sddl)?
+    defer { let _ = PipeWin32.local_free(sd_ptr) }
+
+    // SECURITY_ATTRIBUTES (24 bytes on x64): nLength(0), pad(4), lpSecurityDescriptor(8), bInheritHandle(16)
+    let sa: [u8; 24] = [0u8; 24]
+    write_u32_le(mut sa, 0u64, 24u32)
+    write_u64_le(mut sa, 8u64, sd_ptr)
+    write_u32_le(mut sa, 16u64, 0u32)
+
+    let name_w = to_wide_nul(pipe_name)
+    let handles: Vec<u64> = Vec.with_capacity<u64>(PIPE_SLOT_COUNT)
+    let events: Vec<u64> = Vec.with_capacity<u64>(PIPE_SLOT_COUNT)
+    let ov0: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let ov1: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let ov2: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let ov3: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let states: Vec<u8> = Vec.filled<u8>(PIPE_SLOT_COUNT, 0u8)
+    let connected_at_ns: Vec<u64> = Vec.filled<u64>(PIPE_SLOT_COUNT, 0u64)
+
+    let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
+    let i: u64 = 0u64
+    while i < PIPE_SLOT_COUNT {
+        let open_mode = if i == 0u64 {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
+        }
+        let h = PipeWin32.create_named_pipe_w(
+            name_w.view_of(),
+            open_mode,
+            pipe_mode,
+            PIPE_SLOT_COUNT.to_u32(),
+            65536u32,
+            max_msg_bytes + 64u32,
+            0u32,
+            .Some(sa),
+        )
+        if h == INVALID_HANDLE_VALUE || h == 0u64 {
+            let err = Kernel32.get_last_error()
+            let k: u64 = 0u64
+            while k < handles.len() {
+                let _ = Kernel32.close_handle(handles[k])
+                let _ = Kernel32.close_handle(events[k])
+                k += 1u64
+            }
+            if i == 0u64 && err == ERROR_ACCESS_DENIED {
+                fail PipeError.SquattedOrDenied { code: err }
+            }
+            fail PipeError.CreateFailed { code: err }
+        }
+        let ev = PipeWin32.create_event_w(0u64, 1, 0, 0u64)
+        handles.push(h)
+        events.push(ev)
+        let st = match i {
+            0u64 => arm_connect(h, ev, mut ov0)
+            1u64 => arm_connect(h, ev, mut ov1)
+            2u64 => arm_connect(h, ev, mut ov2)
+            _ => arm_connect(h, ev, mut ov3)
+        }
+        states[i] = st
+        if st == 1u8 {
+            connected_at_ns[i] = std.perf.now_ns()
+        }
+        i += 1u64
+    }
+
+    PipeServer {
+        handles
+        events
+        ov0
+        ov1
+        ov2
+        ov3
+        states
+        connected_at_ns
+        user_sid: sid
+        sddl
+        timed_out_clients: 0u64
+        rejected_frames: 0u64
+    }
+}
+
+pub fn PipeServer.has_connected_client(ps: PipeServer) -> bool {
+    let i: u64 = 0u64
+    while i < PIPE_SLOT_COUNT {
+        if ps.states[i] == 1u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Sleeps cleanly in the kernel until a client connects or `timeout_ms` elapses (0% idle CPU).
+pub fn PipeServer.wait_events(ps: PipeServer, timeout_ms: u32) needs { PipeWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let _ = PipeWin32.wait_for_multiple_objects(
+        PIPE_SLOT_COUNT.to_u32(),
+        ps.events.view_of(),
+        0,
+        timeout_ms,
+    )
+}
+
+pub fn PipeServer.has_draining_client(ps: PipeServer) -> bool {
+    let i: u64 = 0u64
+    while i < PIPE_SLOT_COUNT {
+        if ps.states[i] == 2u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Disconnects `slot` and immediately re-arms overlapped `ConnectNamedPipe`.
+pub fn PipeServer.reset_slot(mut ps: PipeServer, slot: u64) needs { Kernel32, PipeWin32 } {
+    let h = ps.handles[slot]
+    let ev = ps.events[slot]
+    let _ = PipeWin32.cancel_io(h)
+    let _ = PipeWin32.disconnect_named_pipe(h)
+    let st = match slot {
+        0u64 => arm_connect(h, ev, mut ps.ov0)
+        1u64 => arm_connect(h, ev, mut ps.ov1)
+        2u64 => arm_connect(h, ev, mut ps.ov2)
+        _ => arm_connect(h, ev, mut ps.ov3)
+    }
+    ps.states[slot] = st
+    ps.connected_at_ns[slot] = if st == 1u8 { std.perf.now_ns() } else { 0u64 }
+}
+
+/// Overlapped read helper (never passes NULL lpOverlapped on FILE_FLAG_OVERLAPPED handles!).
+priv fn ov_read_exact(h: u64, mut buf: Vec<u8>, total_sz: u32, ev: u64, timeout_ms: u32) -> bool needs { Kernel32, PipeWin32 } {
+    let ov: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let ov_s = ov.view_of_mut()
+    write_u64_le(mut ov_s, 24u64, ev)
+    let _ = PipeWin32.reset_event(ev)
+    let got: u32 = 0u32
+    let ok = PipeWin32.read_file_ov(h, mut buf.view_of_mut(), total_sz, mut got, ov.view_of())
+    if ok != 0 {
+        return got == total_sz
+    }
+    let err = Kernel32.get_last_error()
+    if err != ERROR_IO_PENDING {
+        return false
+    }
+    let wr = PipeWin32.wait_for_single_object(ev, timeout_ms)
+    if wr != 0u32 {
+        let _ = PipeWin32.cancel_io(h)
+        let dummy: u32 = 0u32
+        let _ = PipeWin32.get_overlapped_result(h, ov.view_of(), mut dummy, 1)
+        let _ = PipeWin32.reset_event(ev)
+        return false
+    }
+    let transferred: u32 = 0u32
+    let res = PipeWin32.get_overlapped_result(h, ov.view_of(), mut transferred, 0)
+    let _ = PipeWin32.reset_event(ev)
+    res != 0 && transferred == total_sz
+}
+
+/// Overlapped write helper (bounded timeout, NEVER calls blocking FlushFileBuffers, and does NOT
+/// immediately call DisconnectNamedPipe which would discard unread bytes before the client reads!).
+/// Moves the slot into `Draining` (state 2); `poll_one_request` calls `reset_slot` once the client
+/// closes its handle (`ERROR_BROKEN_PIPE`) or after a 500 ms grace timeout.
+pub fn PipeServer.send_and_reset(mut ps: PipeServer, slot: u64, resp: [u8]) needs { Kernel32, PipeWin32 } {
+    let h = ps.handles[slot]
+    let ev = ps.events[slot]
+    let ov: Vec<u8> = Vec.filled<u8>(32u64, 0u8)
+    let ov_s = ov.view_of_mut()
+    write_u64_le(mut ov_s, 24u64, ev)
+    let _ = PipeWin32.reset_event(ev)
+    let written: u32 = 0u32
+    let ok = PipeWin32.write_file_ov(h, resp, resp.len().to_u32(), mut written, ov.view_of())
+    let write_ok = if ok != 0 {
+        written == resp.len().to_u32()
+    } else {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_IO_PENDING {
+            let wr = PipeWin32.wait_for_single_object(ev, 500u32)
+            if wr != 0u32 {
+                let _ = PipeWin32.cancel_io(h)
+                let dummy: u32 = 0u32
+                let _ = PipeWin32.get_overlapped_result(h, ov.view_of(), mut dummy, 1)
+                false
+            } else {
+                let dummy: u32 = 0u32
+                let gr = PipeWin32.get_overlapped_result(h, ov.view_of(), mut dummy, 0)
+                gr != 0
+            }
+        } else {
+            false
+        }
+    }
+    let _ = PipeWin32.reset_event(ev)
+    if write_ok {
+        ps.states[slot] = 2u8
+        ps.connected_at_ns[slot] = std.perf.now_ns()
+    } else {
+        ps.reset_slot(slot)
+    }
+}
+
+/// Non-blocking poll across all 4 slots. Returns at most one complete validated frame per call
+/// (`None` if no complete request is ready yet). Disconnects malformed/oversized/stalled clients.
+pub fn PipeServer.poll_one_request(mut ps: PipeServer, max_req_bytes: u32) -> Option<PipeRead> needs { Kernel32, PipeWin32 } {
+    let now = std.perf.now_ns()
+    let i: u64 = 0u64
+    while i < PIPE_SLOT_COUNT {
+        let h = ps.handles[i]
+        if ps.states[i] == 0u8 {
+            let dummy: u32 = 0u32
+            let done = match i {
+                0u64 => PipeWin32.get_overlapped_result(h, ps.ov0.view_of(), mut dummy, 0)
+                1u64 => PipeWin32.get_overlapped_result(h, ps.ov1.view_of(), mut dummy, 0)
+                2u64 => PipeWin32.get_overlapped_result(h, ps.ov2.view_of(), mut dummy, 0)
+                _ => PipeWin32.get_overlapped_result(h, ps.ov3.view_of(), mut dummy, 0)
+            }
+            if done != 0 {
+                let _ = PipeWin32.reset_event(ps.events[i])
+                ps.states[i] = 1u8
+                ps.connected_at_ns[i] = now
+            } else {
+                let err = Kernel32.get_last_error()
+                if err != ERROR_IO_INCOMPLETE && err != ERROR_IO_PENDING {
+                    ps.reset_slot(i)
+                }
+            }
+        }
+        if ps.states[i] == 2u8 {
+            // Draining response: wait for client to finish reading & close, or 500 ms grace timeout.
+            let dr_r: u32 = 0u32
+            let dr_a: u32 = 0u32
+            let dr_l: u32 = 0u32
+            let pk_dr = PipeWin32.peek_named_pipe_avail(h, 0u64, 0u32, mut dr_r, mut dr_a, mut dr_l)
+            if pk_dr == 0 {
+                ps.reset_slot(i)
+            } else if now - ps.connected_at_ns[i] >= 500_000_000u64 {
+                ps.timed_out_clients += 1u64
+                ps.reset_slot(i)
+            }
+        }
+        if ps.states[i] == 1u8 {
+            let read_n: u32 = 0u32
+            let avail: u32 = 0u32
+            let left: u32 = 0u32
+            let peek_ok = PipeWin32.peek_named_pipe_avail(h, 0u64, 0u32, mut read_n, mut avail, mut left)
+            if peek_ok == 0 {
+                // Client disconnected or broken pipe.
+                ps.reset_slot(i)
+            } else if avail >= 4u32 {
+                let hdr: [u8; 4] = [0u8; 4]
+                let h_read: u32 = 0u32
+                let h_avail: u32 = 0u32
+                let h_left: u32 = 0u32
+                let pk2 = PipeWin32.peek_named_pipe_buf(h, mut hdr, 4u32, mut h_read, mut h_avail, mut h_left)
+                if pk2 == 0 || h_read < 4u32 {
+                    ps.reset_slot(i)
+                } else {
+                    let plen = read_u32_le(hdr, 0u64)
+                    if plen < 4u32 || plen > max_req_bytes {
+                        // Oversized or invalid length prefix: drop immediately!
+                        ps.rejected_frames += 1u64
+                        ps.reset_slot(i)
+                    } else if h_avail >= 4u32 + plen {
+                        // Full frame is buffered in kernel: overlapped read with bounded 500 ms timeout.
+                        let total_sz = 4u64 + plen.to_u64()
+                        let raw: Vec<u8> = Vec.filled<u8>(total_sz, 0u8)
+                        let ev = ps.events[i]
+                        if !ov_read_exact(h, mut raw, total_sz.to_u32(), ev, 500u32) {
+                            ps.rejected_frames += 1u64
+                            ps.reset_slot(i)
+                        } else {
+                            let payload: Vec<u8> = Vec.with_capacity<u8>(plen.to_u64())
+                            payload.push_bytes(raw.view_of()[4u64..total_sz])
+                            return .Some(PipeRead { slot: i, payload })
+                        }
+                    } else if now - ps.connected_at_ns[i] >= PIPE_CLIENT_TIMEOUT_NS {
+                        // Half-sent frame stalled past 1s deadline: drop client without blocking!
+                        ps.timed_out_clients += 1u64
+                        ps.reset_slot(i)
+                    }
+                }
+            } else if now - ps.connected_at_ns[i] >= PIPE_CLIENT_TIMEOUT_NS {
+                // Connected client sent 0..3 bytes and stalled past 1s deadline.
+                ps.timed_out_clients += 1u64
+                ps.reset_slot(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn PipeServer.close(move ps: PipeServer) needs { Kernel32, PipeWin32 } {
+    let i: u64 = 0u64
+    while i < ps.handles.len() {
+        let _ = PipeWin32.cancel_io(ps.handles[i])
+        let _ = PipeWin32.disconnect_named_pipe(ps.handles[i])
+        let _ = Kernel32.close_handle(ps.handles[i])
+        let _ = Kernel32.close_handle(ps.events[i])
+        i += 1u64
+    }
+}
+
+/// Client-side verified connection to the elevated indexer's named pipe.
+pub struct PipeClient {
+    priv raw: u64
+    pub server_pid: u32
+}
+
+pub fn PipeClient.connect_verified(pipe_name: str) -> PipeClient needs { Kernel32, PipeWin32 } fails { PipeError } {
+    if std.os.target_os() != 2u8 {
+        fail PipeError.ConnectFailed { code: 0u32 }
+    }
+    let name_w = to_wide_nul(pipe_name)
+    let h = Kernel32.create_file_w(
+        name_w.view_of(),
+        GENERIC_RW,
+        0u32,
+        0u64,
+        OPEN_EXISTING,
+        0u32,
+        0u64,
+    )
+    if h == INVALID_HANDLE_VALUE || h == 0u64 {
+        let err = Kernel32.get_last_error()
+        if err == ERROR_ACCESS_DENIED { fail PipeError.SquattedOrDenied { code: err } }
+        fail PipeError.ConnectFailed { code: err }
+    }
+
+    // Verify server PID is elevated AND belongs to our exact user SID.
+    let pid: u32 = 0u32
+    if PipeWin32.get_pipe_server_pid(h, mut pid) == 0 || pid == 0u32 {
+        let err = Kernel32.get_last_error()
+        let _ = Kernel32.close_handle(h)
+        fail PipeError.VerifyFailed { code: err }
+    }
+    let ph = PipeWin32.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if ph == 0u64 {
+        let err = Kernel32.get_last_error()
+        let _ = Kernel32.close_handle(h)
+        fail PipeError.VerifyFailed { code: err }
+    }
+    let elevated = try { is_process_elevated(ph)? } catch {
+        e => {
+            let _ = Kernel32.close_handle(ph)
+            let _ = Kernel32.close_handle(h)
+            fail e
+        }
+    }
+    if !elevated {
+        let _ = Kernel32.close_handle(ph)
+        let _ = Kernel32.close_handle(h)
+        fail PipeError.ServerNotElevated
+    }
+    let srv_sid = try { process_user_sid(ph)? } catch {
+        e => {
+            let _ = Kernel32.close_handle(ph)
+            let _ = Kernel32.close_handle(h)
+            fail e
+        }
+    }
+    let _ = Kernel32.close_handle(ph)
+
+    let my_sid = try { current_user_sid()? } catch {
+        e => {
+            let _ = Kernel32.close_handle(h)
+            fail e
+        }
+    }
+    if srv_sid != my_sid {
+        let _ = Kernel32.close_handle(h)
+        fail PipeError.ServerWrongUser
+    }
+
+    PipeClient { raw: h, server_pid: pid }
+}
+
+/// Sends raw bytes over a verified client pipe without reading (used by security tests).
+pub fn PipeClient.write_raw(pc: PipeClient, bytes: [u8]) -> u32 needs { Kernel32, PipeWin32 } fails { PipeError } {
+    let written: u32 = 0u32
+    if PipeWin32.write_file(pc.raw, bytes, bytes.len().to_u32(), mut written, 0u64) == 0 {
+        fail PipeError.IoFailed { code: Kernel32.get_last_error() }
+    }
+    written
+}
+
+/// Waits up to `timeout_ms` for at least `need` bytes to arrive on the client pipe.
+/// Returns `0u32` on success, or the Win32 error (`WAIT_TIMEOUT`, `ERROR_BROKEN_PIPE`, etc.).
+priv fn client_wait_avail(h: u64, need: u32, timeout_ms: u64) -> u32 needs { Kernel32, PipeWin32 } {
+    let deadline = std.perf.now_ns() + timeout_ms * 1_000_000u64
+    loop {
+        let r: u32 = 0u32
+        let avail: u32 = 0u32
+        let left: u32 = 0u32
+        if PipeWin32.peek_named_pipe_avail(h, 0u64, 0u32, mut r, mut avail, mut left) == 0 {
+            let err = Kernel32.get_last_error()
+            return if err != 0u32 { err } else { ERROR_BROKEN_PIPE }
+        }
+        if avail >= need { return 0u32 }
+        if std.perf.now_ns() >= deadline { return WAIT_TIMEOUT }
+        Kernel32.sleep(1u32)
+    }
+}
+
+/// Sends a full framed request and reads back the framed response payload with a 2s timeout.
+pub fn PipeClient.exchange(pc: PipeClient, req_frame: [u8], max_resp_bytes: u32) -> Vec<u8> needs { Kernel32, PipeWin32 } fails { PipeError } {
+    let _ = pc.write_raw(req_frame)?
+    let werr = client_wait_avail(pc.raw, 4u32, 2000u64)
+    if werr != 0u32 {
+        fail PipeError.IoFailed { code: werr }
+    }
+    let hdr: [u8; 4] = [0u8; 4]
+    let got: u32 = 0u32
+    if PipeWin32.read_file(pc.raw, mut hdr, 4u32, mut got, 0u64) == 0 || got != 4u32 {
+        fail PipeError.IoFailed { code: Kernel32.get_last_error() }
+    }
+    let plen = read_u32_le(hdr, 0u64)
+    if plen < 4u32 || plen > max_resp_bytes {
+        fail PipeError.IoFailed { code: 0u32 }
+    }
+    let payload: Vec<u8> = Vec.with_capacity<u8>(plen.to_u64())
+    let chunk: [u8; 4096] = [0u8; 4096]
+    let total_got: u64 = 0u64
+    let deadline = std.perf.now_ns() + 2_000_000_000u64
+    while total_got < plen.to_u64() {
+        let r: u32 = 0u32
+        let avail: u32 = 0u32
+        let left: u32 = 0u32
+        if PipeWin32.peek_named_pipe_avail(pc.raw, 0u64, 0u32, mut r, mut avail, mut left) == 0 {
+            fail PipeError.IoFailed { code: Kernel32.get_last_error() }
+        }
+        if avail == 0u32 {
+            if std.perf.now_ns() >= deadline {
+                fail PipeError.IoFailed { code: WAIT_TIMEOUT }
+            }
+            Kernel32.sleep(1u32)
+            continue
+        }
+        let rem64 = plen.to_u64() - total_got
+        let want: u32 = if rem64 > 4096u64 { 4096u32 } else { rem64.to_u32() }
+        let read_req = if avail < want { avail } else { want }
+        let chunk_got: u32 = 0u32
+        let ok = PipeWin32.read_file(pc.raw, mut chunk, read_req, mut chunk_got, 0u64)
+        if ok == 0 || chunk_got == 0u32 {
+            fail PipeError.IoFailed { code: Kernel32.get_last_error() }
+        }
+        payload.push_bytes(chunk[0u64..chunk_got.to_u64()])
+        total_got += chunk_got.to_u64()
+    }
+    payload
+}
+
+pub fn PipeClient.close(move pc: PipeClient) needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return }
+    if pc.raw != 0u64 && pc.raw != INVALID_HANDLE_VALUE {
+        let _ = Kernel32.close_handle(pc.raw)
+    }
+}

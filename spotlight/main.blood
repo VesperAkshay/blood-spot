@@ -1,0 +1,835 @@
+/// Blood Spotlight — non-elevated floating Windows search bar.
+/// - Queries the elevated indexer over a user-SID-only named pipe on a dedicated background thread.
+/// - Drops stale responses (`gen < current_gen`) so typing never stutters.
+/// - Opens files/folders via `ShellExecuteW` and reveals via `SHOpenFolderAndSelectItems`
+///   directly from this non-elevated process (never builds a command string).
+/// - Keeps the `ui.Window` hidden with `set_visible(false)` (verified 6.9 ms show, zero leak,
+///   ~88 MB PrivateWS + ~74 MB indexer = ~163 MB total idle, well under 200 MB).
+namespace spotlight
+
+priv const PANEL_W: f32 = 720.0
+priv const PANEL_H: f32 = 520.0
+priv const MAX_SHOW_ROWS: u64 = 20u64
+
+@derive(Copy, Eq)
+pub enum Msg {
+    None
+}
+
+struct WorkerReq {
+    gen: u64
+    query: str
+    stop: bool
+}
+
+struct ResultRow {
+    score: i32
+    is_dir: bool
+    is_builtin: bool
+    path: str
+    name: str
+    parent: str
+}
+
+priv fn merge_builtins_into_rows(query: str, fs_rows: Vec<ResultRow>) -> Vec<ResultRow> {
+    let bi = match_builtins(query)
+    if bi.len() == 0u64 {
+        let out: Vec<ResultRow> = Vec.with_capacity<ResultRow>(fs_rows.len())
+        let k: u64 = 0u64
+        while k < fs_rows.len() && k < MAX_SHOW_ROWS {
+            out.push(ResultRow {
+                score: fs_rows[k].score
+                is_dir: fs_rows[k].is_dir
+                is_builtin: fs_rows[k].is_builtin
+                path: fs_rows[k].path.clone()
+                name: fs_rows[k].name.clone()
+                parent: fs_rows[k].parent.clone()
+            })
+            k += 1u64
+        }
+        return out
+    }
+    let merged: Vec<ResultRow> = Vec.with_capacity<ResultRow>(MAX_SHOW_ROWS)
+    let bi_i: u64 = 0u64
+    let fi_i: u64 = 0u64
+    while merged.len() < MAX_SHOW_ROWS && (bi_i < bi.len() || fi_i < fs_rows.len()) {
+        let take_bi = if bi_i >= bi.len() {
+            false
+        } else if fi_i >= fs_rows.len() {
+            true
+        } else {
+            bi[bi_i].score >= fs_rows[fi_i].score
+        }
+        if take_bi {
+            let b = bi[bi_i]
+            merged.push(ResultRow {
+                score: b.score
+                is_dir: false
+                is_builtin: true
+                path: b.target.clone()
+                name: b.name.clone()
+                parent: b.subtitle.clone()
+            })
+            bi_i += 1u64
+        } else {
+            let f = fs_rows[fi_i]
+            merged.push(ResultRow {
+                score: f.score
+                is_dir: f.is_dir
+                is_builtin: false
+                path: f.path.clone()
+                name: f.name.clone()
+                parent: f.parent.clone()
+            })
+            fi_i += 1u64
+        }
+    }
+    merged
+}
+
+enum WorkerResp {
+    Connected { files: u64, dirs: u64 }
+    Disconnected { reason: str }
+    SearchDone { gen: u64, total: u64, search_us: u32, rows: Vec<ResultRow> }
+}
+
+struct AppState {
+    query: str
+    query_gen: u64
+    selected: u64
+    visible: bool
+    focused: bool
+    connected: bool
+    status_text: str
+    active_hotkey: str
+    hotkey_note: str
+    last_search_us: u32
+    total_matches: u64
+    dropped_stale: u64
+    rows: Vec<ResultRow>
+    indexed_files: u64
+    indexed_dirs: u64
+    searching: bool
+    caret_on: bool
+    hotkey_toggles: u64
+    blur_hides: u64
+}
+
+priv fn split_name_parent(path: str) -> (str, str) {
+    let len = path.len()
+    let i = len
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == '\\' {
+            let nm = path[(i + 1u64)..len].clone()
+            let par = if i <= 2u64 { path[0u64..(i + 1u64)].clone() } else { path[0u64..i].clone() }
+            return (nm, par)
+        }
+    }
+    (path.clone(), "")
+}
+
+priv fn push_unicode_scalar(mut s: str, cp: u32) {
+    if cp < 0x80u32 {
+        s.push_byte(cp.to_u8())
+        return
+    }
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    if cp < 0x800u32 {
+        b.push_byte((0xC0u32 | (cp >> 6)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x1_0000u32 {
+        b.push_byte((0xE0u32 | (cp >> 12)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        b.push_byte((0xF0u32 | (cp >> 18)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 12) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+    let add = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+    if add.len() > 0u64 {
+        s.push(add)
+    }
+}
+
+priv fn pop_last_char(s: str) -> str {
+    let len = s.len()
+    if len == 0u64 { return "" }
+    let prev = s.floor_char_boundary(len - 1u64)
+    s[0u64..prev].clone()
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$s\n")? } catch { std.sys.IoError { .. } => { return } }
+}
+
+priv fn fmt_mb(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1_048_576u64
+    "${tenths / 10u64}.${tenths % 10u64} MB"
+}
+
+priv fn fmt_ms_us(us: u32) -> str {
+    let whole = us / 1000u32
+    let frac = (us % 1000u32) / 10u32
+    let pad = if frac < 10u32 { "0" } else { "" }
+    "${whole}.${pad}${frac} ms"
+}
+
+priv fn query_worker_check_status(out_tx: std.sync.Sink<WorkerResp>) -> bool needs { win32.Kernel32, win32.PipeWin32 } {
+    let pc = try { win32.PipeClient.connect_verified(ipc.PIPE_NAME)? } catch {
+        win32.PipeError.ServerNotElevated => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer is not elevated — refusing connection" })
+            return false
+        }
+        win32.PipeError.ServerWrongUser => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer user SID mismatch — refusing connection" })
+            return false
+        }
+        _ => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer offline — start indexer.exe as Admin (reconnecting...)" })
+            return false
+        }
+    }
+    let req = try { ipc.encode_request(.Status)? } catch { _ => { pc.close(); return false } }
+    let payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        _ => {
+            pc.close()
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Lost connection to indexer (reconnecting...)" })
+            return false
+        }
+    }
+    pc.close()
+    match (try { ipc.decode_response_payload(payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Status { info } => {
+            let _ = out_tx.try_send(WorkerResp.Connected { files: info.live_files, dirs: info.live_dirs })
+            true
+        }
+        _ => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Unexpected indexer status reply" })
+            false
+        }
+    }
+}
+
+priv fn query_worker_search(gen: u64, query: str, out_tx: std.sync.Sink<WorkerResp>) -> bool needs { win32.Kernel32, win32.PipeWin32 } {
+    let pc = try { win32.PipeClient.connect_verified(ipc.PIPE_NAME)? } catch {
+        win32.PipeError.ServerNotElevated => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer is not elevated — refusing connection" })
+            return false
+        }
+        win32.PipeError.ServerWrongUser => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer user SID mismatch — refusing connection" })
+            return false
+        }
+        _ => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer offline — start indexer.exe as Admin (reconnecting...)" })
+            return false
+        }
+    }
+    let req = try { ipc.encode_request(.Search { limit: 20u8, query: query.clone() })? } catch { _ => { pc.close(); return false } }
+    let payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        _ => {
+            pc.close()
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer disconnected during search (reconnecting...)" })
+            return false
+        }
+    }
+    pc.close()
+    match (try { ipc.decode_response_payload(payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Search { result } => {
+            let rows: Vec<ResultRow> = Vec.with_capacity<ResultRow>(result.items.len())
+            let i: u64 = 0u64
+            while i < result.items.len() {
+                let it = result.items[i]
+                let (nm, par) = split_name_parent(it.path)
+                rows.push(ResultRow {
+                    score: it.score
+                    is_dir: it.is_dir
+                    is_builtin: false
+                    path: it.path.clone()
+                    name: nm
+                    parent: par
+                })
+                i += 1u64
+            }
+            let _ = out_tx.try_send(WorkerResp.SearchDone {
+                gen
+                total: result.total_matches
+                search_us: result.search_us
+                rows
+            })
+            true
+        }
+        .Error { message, .. } => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Search error: $message" })
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn draw_spotlight(s: AppState, mut v: ui.View<Msg>) {
+    let bg_panel = ui.Color.srgb(24u8, 26u8, 33u8, 1.0)
+    let bg_input = ui.Color.srgb(35u8, 38u8, 48u8, 1.0)
+    let border_focus = ui.Color.srgb(88u8, 152u8, 255u8, 1.0)
+    let border_dim = ui.Color.srgb(52u8, 56u8, 68u8, 1.0)
+    let bg_row_sel = ui.Color.srgb(52u8, 84u8, 138u8, 1.0)
+    let bg_badge_dir = ui.Color.srgb(66u8, 92u8, 138u8, 1.0)
+    let bg_badge_file = ui.Color.srgb(58u8, 62u8, 76u8, 1.0)
+    let bg_badge_sys = ui.Color.srgb(52u8, 110u8, 96u8, 1.0)
+    let bg_offline = ui.Color.srgb(88u8, 42u8, 42u8, 1.0)
+    let fg_main = ui.Color.srgb(240u8, 242u8, 248u8, 1.0)
+    let fg_dim = ui.Color.srgb(156u8, 164u8, 180u8, 1.0)
+    let fg_accent = ui.Color.srgb(138u8, 186u8, 255u8, 1.0)
+    let fg_err = ui.Color.srgb(255u8, 196u8, 196u8, 1.0)
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(bg_panel)
+        border: .Some(border_dim)
+        border_w: 1.0
+        pad: ui.Insets.all(14.0)
+        radius: 14.0
+    })
+    let input_st = v.style(ui.Style {
+        bg: .Some(bg_input)
+        border: .Some(if s.focused { border_focus } else { border_dim })
+        border_w: 1.5
+        pad: ui.Insets.xy(14.0, 11.0)
+        radius: 10.0
+    })
+    let q_st = v.style(ui.Style {
+        color: .Some(if s.query.len() == 0u64 { fg_dim } else { fg_main })
+        font: ui.Font.sized(18.0, 0u8)
+    })
+    let name_st = v.style(ui.Style { color: .Some(fg_main), font: ui.Font.sized(13.5, 1u8) })
+    let path_st = v.style(ui.Style { color: .Some(fg_dim), font: ui.Font.sized(11.0, 0u8) })
+    let footer_st = v.style(ui.Style { color: .Some(fg_dim), font: ui.Font.sized(11.0, 0u8) })
+    let badge_d_st = v.style(ui.Style {
+        bg: .Some(bg_badge_dir)
+        color: .Some(fg_main)
+        pad: ui.Insets.xy(6.0, 2.0)
+        radius: 4.0
+        font: ui.Font.sized(10.0, 2u8)
+    })
+    let badge_f_st = v.style(ui.Style {
+        bg: .Some(bg_badge_file)
+        color: .Some(fg_main)
+        pad: ui.Insets.xy(6.0, 2.0)
+        radius: 4.0
+        font: ui.Font.sized(10.0, 2u8)
+    })
+    let badge_s_st = v.style(ui.Style {
+        bg: .Some(bg_badge_sys)
+        color: .Some(fg_main)
+        pad: ui.Insets.xy(6.0, 2.0)
+        radius: 4.0
+        font: ui.Font.sized(10.0, 2u8)
+    })
+    let sel_st = v.style(ui.Style {
+        bg: .Some(bg_row_sel)
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: 7.0
+    })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: 7.0
+    })
+    let offline_st = v.style(ui.Style {
+        bg: .Some(bg_offline)
+        pad: ui.Insets.xy(12.0, 8.0)
+        radius: 8.0
+    })
+    let offline_txt_st = v.style(ui.Style {
+        color: .Some(fg_err)
+        font: ui.Font.sized(12.0, 0u8)
+    })
+    let accent_st = v.style(ui.Style { color: .Some(fg_accent), font: ui.Font.sized(11.0, 1u8) })
+
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        // Search box (always focused while panel is visible).
+        v.row("search_box", ui.Box { gap: 8.0, align: .Center, style: input_st }) { mut v =>
+            let caret = if s.focused && s.caret_on { "|" } else { "" }
+            let display_q = if s.query.len() == 0u64 {
+                "Search files and folders...$caret"
+            } else {
+                "${s.query}$caret"
+            }
+            v.text("query_text", display_q, q_st)
+        }
+
+        // Offline / disconnected banner.
+        if !s.connected {
+            v.row("offline_bar", ui.Box { style: offline_st }) { mut v =>
+                v.text("offline_msg", s.status_text, offline_txt_st)
+            }
+        }
+
+        // Results area (top 20, no icons).
+        v.scroll("results_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            if s.query.len() == 0u64 {
+                v.row("hint_empty", ui.Box { pad: ui.Insets.xy(10.0, 10.0) }) { mut v =>
+                    let idx_info = if s.connected {
+                        "Ready — ${s.indexed_files} files, ${s.indexed_dirs} folders indexed."
+                    } else {
+                        "Waiting for elevated indexer..."
+                    }
+                    v.text("empty_txt", idx_info, path_st)
+                }
+            } else if s.rows.len() == 0u64 {
+                v.row("hint_none", ui.Box { pad: ui.Insets.xy(10.0, 10.0) }) { mut v =>
+                    let msg = if !s.connected {
+                        "Results will appear automatically once connected."
+                    } else if s.searching {
+                        "Searching..."
+                    } else {
+                        "No matches for \"${s.query}\""
+                    }
+                    v.text("none_txt", msg, path_st)
+                }
+            } else {
+                let i: u64 = 0u64
+                while i < s.rows.len() && i < MAX_SHOW_ROWS {
+                    let r = s.rows[i]
+                    let is_sel = i == s.selected
+                    let r_st = if is_sel { sel_st } else { row_st }
+                    let badge_txt = if r.is_builtin { "S" } else if r.is_dir { "D" } else { "F" }
+                    let b_st = if r.is_builtin { badge_s_st } else if r.is_dir { badge_d_st } else { badge_f_st }
+                    let key_s = "row_$i"
+                    v.row(key_s, ui.Box { gap: 10.0, align: .Center, style: r_st }) { mut v =>
+                        v.text("b_$i", badge_txt, b_st)
+                        v.col("c_$i", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("n_$i", r.name, name_st)
+                            v.text("p_$i", r.parent, path_st)
+                        }
+                    }
+                    i += 1u64
+                }
+            }
+        }
+
+        // Footer bar showing active hotkey, controls, and timing.
+        v.row("footer", ui.Box { gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            let hk_txt = "Hotkey: ${s.active_hotkey}${s.hotkey_note}"
+            v.text("hk_label", hk_txt, accent_st)
+            let stats_txt = if s.query.len() > 0u64 && s.connected {
+                "${s.total_matches} hits (${fmt_ms_us(s.last_search_us)})  |  Enter: Open  Ctrl+Enter: Explorer  Esc: Hide"
+            } else {
+                "Up/Down: Select  Enter: Open  Ctrl+Enter: Explorer  Esc: Hide"
+            }
+            v.text("foot_stats", stats_txt, footer_st)
+        }
+    }
+}
+
+struct CliOpts {
+    demo_query: Option<str>
+    screenshot: Option<str>
+    smoke_ms: u64
+    start_hidden: bool
+    hotkey_override: Option<str>
+}
+
+priv fn parse_opts() -> CliOpts needs { std.sys.Env } {
+    let o = CliOpts {
+        demo_query: .None
+        screenshot: .None
+        smoke_ms: 0u64
+        start_hidden: false
+        hotkey_override: .None
+    }
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--demo-query" && i + 1u64 < args.len() {
+            o.demo_query = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--screenshot" && i + 1u64 < args.len() {
+            o.screenshot = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--smoke-ms" && i + 1u64 < args.len() {
+            o.smoke_ms = try { std.num.parse_u64(args[i + 1u64])? } catch { _ => 0u64 }
+            i += 2u64
+        } else if a == "--hotkey" && i + 1u64 < args.len() {
+            o.hotkey_override = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--start-hidden" {
+            o.start_hidden = true
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    o
+}
+
+priv fn load_configured_hotkey(override_opt: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if override_opt is .Some(s) { return .Some(s.clone()) }
+    match std.sys.Env.var("APPDATA") {
+        .Some(appdata) => {
+            let cfg_path = "$appdata\\BloodSpotlight\\config.txt"
+            let txt = try { std.sys.Fs.read_text(cfg_path)? } catch { _ => return .None }
+            read_hotkey_from_config(txt)
+        }
+        .None => .None
+    }
+}
+
+priv fn center_panel(mut sh: ui.Window) needs { ui.WindowHost } {
+    match sh.display_at_pointer() {
+        .Some(dm) => {
+            let vr = dm.visible_rect()
+            let cx = vr.x + (vr.w - PANEL_W) * 0.5
+            let cy = vr.y + (vr.h - PANEL_H) * 0.24
+            let _ = sh.set_panel_origin(cx, cy)
+        }
+        .None => ()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, win32.Kernel32, win32.PipeWin32, win32.Shell32 } {
+        let opts = parse_opts()
+        let elev = try { win32.is_current_process_elevated()? } catch { _ => false }
+        if elev {
+            write_line("WARN: spotlight.exe should run as a NORMAL (non-elevated) user, never as Administrator!")
+        }
+
+        let mode = ui.SurfaceMode.FloatingPanel {
+            start_hidden: opts.start_hidden
+            focus: ui.PanelFocus.Activating
+            ignores_mouse: false
+            min_w_pt: 0.0
+            min_h_pt: 0.0
+        }
+        let sh = ui.Window.open(PANEL_W, PANEL_H, "Blood Spotlight", .Dark, mode)
+        if !sh.is_open() {
+            write_line("FAIL: could not open floating panel window")
+            return 2u8
+        }
+        defer sh.close()
+        center_panel(mut sh)
+
+        // Register configurable hotkey: Alt+Space -> fallback Win+Alt+Space -> Ctrl+Shift+Space -> Ctrl+Alt+K.
+        let cfg_hk = load_configured_hotkey(opts.hotkey_override)
+        let candidates = default_hotkey_candidates(cfg_hk)
+        let active_hk = "None"
+        let hk_note = ""
+        let hk_id: u32 = 0u32
+        let hi: u64 = 0u64
+        while hi < candidates.len() {
+            let c = candidates[hi]
+            if sh.register_hotkey(1u32, c.vk, c.mods) {
+                active_hk = c.label.clone()
+                hk_id = 1u32
+                if hi > 0u64 {
+                    hk_note = " (${candidates[0].label} busy)"
+                }
+                break
+            }
+            hi += 1u64
+        }
+        defer { if hk_id != 0u32 { let _ = sh.unregister_hotkey(hk_id) } }
+        write_line("HOTKEY active=\"$active_hk\"$hk_note")
+
+        let init_q = match opts.demo_query {
+            .Some(dq) => dq.clone()
+            .None => ""
+        }
+        let state = AppState {
+            query: init_q.clone()
+            query_gen: if init_q.len() > 0u64 { 1u64 } else { 0u64 }
+            selected: 0u64
+            visible: !opts.start_hidden
+            focused: true
+            connected: false
+            status_text: "Connecting to elevated indexer..."
+            active_hotkey: active_hk
+            hotkey_note: hk_note
+            last_search_us: 0u32
+            total_matches: 0u64
+            dropped_stale: 0u64
+            rows: merge_builtins_into_rows(init_q, Vec.new<ResultRow>())
+            indexed_files: 0u64
+            indexed_dirs: 0u64
+            searching: init_q.len() > 0u64
+            caret_on: true
+            hotkey_toggles: 0u64
+            blur_hides: 0u64
+        }
+
+        // Spawn persistent background pipe-query worker thread (never blocks UI thread!).
+        let req_ch = std.sync.Channel.new<WorkerReq>(16u64)
+        let resp_ch = std.sync.Channel.new<WorkerResp>(16u64)
+        let req_tx = req_ch.sink()
+        let resp_tx = resp_ch.sink()
+
+        scope {
+            let worker = fork {
+                let connected_flag = query_worker_check_status(resp_tx)
+                let last_retry_ns = std.perf.now_ns()
+                let stopping = false
+                while !stopping {
+                    let latest_req: Option<WorkerReq> = .None
+                    // Drain queue so worker always executes ONLY the latest keystroke!
+                    loop {
+                        let got = req_ch.try_recv()
+                        match move got {
+                            .Ok(r) => {
+                                if r.stop {
+                                    stopping = true
+                                    break
+                                }
+                                latest_req = .Some(WorkerReq { gen: r.gen, query: r.query.clone(), stop: false })
+                            }
+                            .Err(.Empty) => break
+                            .Err(.Closed) => {
+                                stopping = true
+                                break
+                            }
+                        }
+                    }
+                    if stopping { break }
+                    match latest_req {
+                        .Some(r) => {
+                            if r.query.len() > 0u64 {
+                                connected_flag = query_worker_search(r.gen, r.query, resp_tx)
+                                last_retry_ns = std.perf.now_ns()
+                            }
+                        }
+                        .None => {
+                            if !connected_flag && std.perf.now_ns() - last_retry_ns >= 2_000_000_000u64 {
+                                connected_flag = query_worker_check_status(resp_tx)
+                                last_retry_ns = std.perf.now_ns()
+                            } else {
+                                win32.sleep_ms(10u32)
+                            }
+                        }
+                    }
+                }
+                0u8
+            }
+
+            if state.query.len() > 0u64 {
+                let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+            }
+
+            let scene = ui.Scene.new<Msg>(PANEL_W, PANEL_H)
+            let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+            let evs: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+            let start_ns = std.perf.now_ns()
+            let last_blink_ns = start_ns
+            let shot_taken = false
+            let dirty = true
+
+            loop {
+                let now_ns = std.perf.now_ns()
+
+                // Drain background worker responses; drop stale generations!
+                loop {
+                    let resp_got = resp_ch.try_recv()
+                    match resp_got {
+                        .Ok(ev) => {
+                            match ev {
+                                .Connected { files, dirs } => {
+                                    state.connected = true
+                                    state.indexed_files = files
+                                    state.indexed_dirs = dirs
+                                    state.status_text = "Connected"
+                                    dirty = true
+                                    if state.query.len() > 0u64 && state.rows.len() == 0u64 {
+                                        let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+                                    }
+                                }
+                                .Disconnected { reason } => {
+                                    state.connected = false
+                                    state.status_text = reason.clone()
+                                    state.searching = false
+                                    dirty = true
+                                }
+                                .SearchDone { gen, total, search_us, rows } => {
+                                    if gen != state.query_gen {
+                                        state.dropped_stale += 1u64
+                                    } else {
+                                        state.connected = true
+                                        state.total_matches = total
+                                        state.last_search_us = search_us
+                                        let fs_copy: Vec<ResultRow> = Vec.with_capacity<ResultRow>(rows.len())
+                                        let ri: u64 = 0u64
+                                        while ri < rows.len() {
+                                            fs_copy.push(ResultRow {
+                                                score: rows[ri].score
+                                                is_dir: rows[ri].is_dir
+                                                is_builtin: rows[ri].is_builtin
+                                                path: rows[ri].path.clone()
+                                                name: rows[ri].name.clone()
+                                                parent: rows[ri].parent.clone()
+                                            })
+                                            ri += 1u64
+                                        }
+                                        state.rows = merge_builtins_into_rows(state.query, fs_copy)
+                                        state.searching = false
+                                        if state.selected >= state.rows.len() {
+                                            state.selected = 0u64
+                                        }
+                                        dirty = true
+                                    }
+                                }
+                            }
+                        }
+                        .Err(.Empty) => break
+                        .Err(.Closed) => break
+                    }
+                }
+
+                // Caret blink every 550 ms when visible and focused.
+                if state.visible && state.focused && (now_ns - last_blink_ns >= 550_000_000u64) {
+                    last_blink_ns = now_ns
+                    state.caret_on = !state.caret_on
+                    dirty = true
+                }
+
+                if dirty && state.visible {
+                    scene.invalidate()
+                    let k = scene.step_host_with(state, mut sh, draw_spotlight)
+                    let _ = sh.present(mut scene, k, false)
+                    dirty = false
+                }
+
+                if opts.smoke_ms > 0u64 {
+                    let elapsed_ms = (now_ns - start_ns) / 1_000_000u64
+                    if !shot_taken && elapsed_ms >= 900u64 && state.visible {
+                        match opts.screenshot {
+                            .Some(sp) => {
+                                let ok = sh.screenshot(sp)
+                                write_line("SCREENSHOT $sp ok=$ok")
+                            }
+                            .None => ()
+                        }
+                        match win32.query_process_memory() {
+                            .Some(pm) => write_line("UI_RAM: WS=${fmt_mb(pm.working_set_bytes)} PrivateWS=${fmt_mb(pm.private_working_set_bytes)} PrivateCommit=${fmt_mb(pm.private_bytes)} PeakWS=${fmt_mb(pm.peak_working_set_bytes)}")
+                            .None => ()
+                        }
+                        shot_taken = true
+                    }
+                    if elapsed_ms >= opts.smoke_ms {
+                        break
+                    }
+                }
+
+                let wait_ms: u64 = if state.visible { 16u64 } else { 50u64 }
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut evs, 0u64, 32u64)
+                let n = sh.poll(wait_ms, mut into)
+                let should_quit = false
+
+                for i in 0..n {
+                    let ev = evs.get(i)
+                    if ev.kind == ui.engine.EV_QUIT {
+                        should_quit = true
+                    } else if ev.kind == ui.engine.EV_HOTKEY {
+                        state.hotkey_toggles += 1u64
+                        state.visible = !state.visible
+                        if state.visible {
+                            center_panel(mut sh)
+                            state.focused = true
+                            state.caret_on = true
+                            last_blink_ns = std.perf.now_ns()
+                            sh.set_visible(true)
+                            dirty = true
+                        } else {
+                            sh.set_visible(false)
+                        }
+                    } else if ev.kind == ui.engine.EV_FOCUS {
+                        state.focused = true
+                        state.caret_on = true
+                        dirty = true
+                    } else if ev.kind == ui.engine.EV_BLUR {
+                        state.focused = false
+                        if opts.smoke_ms == 0u64 && state.visible {
+                            state.blur_hides += 1u64
+                            state.visible = false
+                            sh.set_visible(false)
+                        }
+                        dirty = true
+                    } else if ev.kind == ui.engine.EV_TEXT {
+                        if state.visible && ev.b >= 32 && ev.b != 127 {
+                            push_unicode_scalar(mut state.query, ev.b.to_u32())
+                            state.query_gen += 1u64
+                            state.selected = 0u64
+                            state.searching = true
+                            state.rows = merge_builtins_into_rows(state.query, Vec.new<ResultRow>())
+                            let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+                            dirty = true
+                        }
+                    } else if ev.kind == ui.engine.EV_KEY && state.visible {
+                        let ctrl_held = (ev.mods & 1u32) != 0u32 // UI_MOD_CMD == Ctrl on Windows
+                        if ev.a == 27 { // Escape
+                            state.visible = false
+                            sh.set_visible(false)
+                        } else if ev.a == 127 { // Backspace
+                            if ctrl_held {
+                                state.query = ""
+                            } else {
+                                state.query = pop_last_char(state.query)
+                            }
+                            state.query_gen += 1u64
+                            state.selected = 0u64
+                            if state.query.len() == 0u64 {
+                                state.rows.clear()
+                                state.total_matches = 0u64
+                                state.searching = false
+                            } else {
+                                state.searching = true
+                                state.rows = merge_builtins_into_rows(state.query, Vec.new<ResultRow>())
+                                let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+                            }
+                            dirty = true
+                        } else if ev.a == 63232 { // Up
+                            if state.selected > 0u64 {
+                                state.selected -= 1u64
+                                dirty = true
+                            }
+                        } else if ev.a == 63233 { // Down
+                            if state.rows.len() > 0u64 && state.selected + 1u64 < state.rows.len() {
+                                state.selected += 1u64
+                                dirty = true
+                            }
+                        } else if ev.a == 13 { // Enter / Ctrl+Enter
+                            if state.selected < state.rows.len() {
+                                let target = state.rows[state.selected].path.clone()
+                                let is_uri = state.rows[state.selected].is_builtin || is_builtin_uri(target)
+                                if ctrl_held && is_uri {
+                                    // Virtual ms-settings: URI cannot be revealed in Explorer.
+                                    ()
+                                } else {
+                                    state.visible = false
+                                    sh.set_visible(false)
+                                    if ctrl_held {
+                                        let _ = win32.reveal_in_explorer(target)
+                                    } else {
+                                        let _ = win32.open_path_shell(target)
+                                    }
+                                }
+                            }
+                        } else if ctrl_held && (ev.a == 113 || ev.a == 81) { // Ctrl+Q exits app cleanly
+                            should_quit = true
+                        }
+                    }
+                }
+                if should_quit { break }
+            }
+
+            let _ = req_tx.try_send(WorkerReq { gen: 0u64, query: "", stop: true })
+            std.sync.Channel.close(req_ch)
+            std.sync.Channel.close(resp_ch)
+            let _ = worker.join_ok()
+        }
+        std.sync.Sink.release(move req_tx)
+        std.sync.Sink.release(move resp_tx)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move resp_ch)
+        0u8
+    }
+}

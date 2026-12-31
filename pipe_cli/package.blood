@@ -1,0 +1,8 @@
+Package {
+    name: "pipe_cli"
+    entry: "pipe_cli.main"
+    deps: [
+        Dep { name: "ipc" }
+        Dep { name: "win32", allow_ffi: true }
+    ]
+}

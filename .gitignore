@@ -1,0 +1,23 @@
+# Built binaries & Blood caches
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+dist/
+.blood/
+target/
+build/
+
+# Large NTFS scan dumps & scratch logs
+bench/paths_*.txt
+bench/phase3_*_paths.txt
+bench/stage.txt
+bench/tmp_pstat.txt
+*.flag
+*.log
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini
+.DS_Store

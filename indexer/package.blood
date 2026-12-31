@@ -1,0 +1,9 @@
+Package {
+    name: "indexer"
+    entry: "indexer.main"
+    deps: [
+        Dep { name: "index" }
+        Dep { name: "ipc" }
+        Dep { name: "win32", allow_ffi: true }
+    ]
+}

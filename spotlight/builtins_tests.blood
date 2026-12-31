@@ -1,0 +1,30 @@
+namespace spotlight
+
+test "built-in entries return Windows Settings first for settings queries" {
+    let s = match_builtins("settings")
+    assert s.len() >= 1u64
+    assert s[0].name == "Settings"
+    assert s[0].target == "ms-settings:"
+    assert s[0].score == 2600
+
+    let su = match_builtins("SETTINGS")
+    assert su[0].target == "ms-settings:"
+
+    let d = match_builtins("display")
+    assert d.len() >= 1u64
+    assert d[0].target == "ms-settings:display"
+
+    let b = match_builtins("bluetooth")
+    assert b.len() >= 1u64
+    assert b[0].target == "ms-settings:bluetooth"
+
+    let u = match_builtins("update")
+    assert u.len() >= 1u64
+    assert u[0].target == "ms-settings:windowsupdate"
+
+    // Non-matching queries must stay empty.
+    assert match_builtins("chrome").len() == 0u64
+    assert match_builtins("a").len() == 0u64
+    assert is_builtin_uri("ms-settings:display")
+    assert !is_builtin_uri(r"C:\Windows\explorer.exe")
+}

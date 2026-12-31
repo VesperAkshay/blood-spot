@@ -1,0 +1,422 @@
+/// Fast case-insensitive filename search over the single contiguous `Index.names` buffer.
+/// Uses a flat 32-byte SIMD scan (`std.simd.u8x32`) directly across `Index.names` with zero
+/// lowercase copy and zero extra RAM.
+namespace index
+
+@derive(Copy)
+pub struct SearchHit {
+    pub entry_idx: u32
+    pub score: i32
+    pub is_dir: bool
+}
+
+@inline
+@overflow(wrap)
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+@inline
+@overflow(wrap)
+priv fn ascii_upper_of_lower(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+}
+
+@inline
+priv fn is_boundary_byte(b: u8) -> bool {
+    b == '_' || b == '-' || b == '.' || b == ' ' || b == '(' || b == '['
+}
+
+@inline
+priv fn eq_ext_ci(hay: [u8], dot_off: u64, end: u64, ext: [u8]) -> bool {
+    let elen = end - dot_off
+    if elen != ext.len() { return false }
+    let i: u64 = 0u64
+    while i < elen {
+        if ascii_lower(hay[dot_off + i]) != ext[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Extension boost for apps, shortcuts, and runnable scripts (zero extra RAM).
+@inline
+priv fn app_ext_boost(hay: [u8], start: u64, end: u64) -> i32 {
+    let p = end
+    while p > start {
+        p -= 1u64
+        let b = hay[p]
+        if b == '.' {
+            if eq_ext_ci(hay, p, end, ".exe")
+                || eq_ext_ci(hay, p, end, ".lnk")
+                || eq_ext_ci(hay, p, end, ".msc")
+                || eq_ext_ci(hay, p, end, ".cpl")
+                || eq_ext_ci(hay, p, end, ".appref-ms")
+            {
+                return 350
+            }
+            if eq_ext_ci(hay, p, end, ".bat")
+                || eq_ext_ci(hay, p, end, ".cmd")
+                || eq_ext_ci(hay, p, end, ".ps1")
+                || eq_ext_ci(hay, p, end, ".msi")
+            {
+                return 120
+            }
+            return 0
+        }
+        if end - p > 12u64 { return 0 }
+    }
+    0
+}
+
+/// Returns true if `match_off == 0` matches the entire stem before the final `.` extension.
+@inline
+priv fn is_stem_exact(hay: [u8], start: u64, end: u64, qlen: u64) -> bool {
+    let pos = start + qlen
+    if pos >= end || hay[pos] != '.' { return false }
+    // Ensure there is no second dot after pos (e.g. "foo" matching "foo.bar.txt" is prefix, not stem exact).
+    let k = pos + 1u64
+    while k < end {
+        if hay[k] == '.' { return false }
+        k += 1u64
+    }
+    true
+}
+
+/// Path-context adjustment applied lazily on top candidates (kept aligned with precomputed TIER_*).
+pub fn path_context_score(path: str) -> i32 {
+    let p = std.text.ascii_lower_str(path)
+    let bonus: i32 = 0
+    if p.contains(r"\start menu\programs\") { bonus += 240 }
+    else if p.contains(r"\desktop\") { bonus += 80 }
+    else if p.contains(r"\documents\") { bonus += 60 }
+    else if p.contains(r"\downloads\") { bonus += 40 }
+    else if p.contains(r"\windows\system32\") { bonus += 40 }
+
+    if p.contains(r"\winsxs\") { bonus -= 350 }
+    else if p.contains(r"\pip\cache\") { bonus -= 350 }
+    else if p.contains(r"\deletedalluserpackages\") { bonus -= 350 }
+    else if p.contains(r"\$recycle.bin\") { bonus -= 350 }
+    else if p.contains(r"\indexeddb\") { bonus -= 300 }
+    else if p.contains(r"\cacheddata\") { bonus -= 250 }
+    else if p.contains(r"\ms-playwright\") { bonus -= 250 }
+    else if p.contains(r"\prefetch\") { bonus -= 200 }
+    else if p.contains(r"\appdata\local\temp\") || p.contains(r"\downloads\temp\") { bonus -= 220 }
+    else if p.contains(r"\__pycache__\") { bonus -= 200 }
+    else if p.contains(r"\.git\") { bonus -= 180 }
+    else if p.contains(r"\node_modules\") { bonus -= 180 }
+    else if p.contains(r"\.cargo\") { bonus -= 150 }
+    else if p.contains(r"\appdata\local\packages\") { bonus -= 120 }
+    bonus
+}
+
+/// Computes a fast Spotlight-like ranking score using precomputed `Entry.flags` (zero extra RAM!):
+/// - App/shortcut stem or exact match > exact file > exact folder > stem file > prefix > boundary > substring
+/// - `TIER_*` pushes WinSxS, caches, `$Recycle.Bin`, and temp folders down BEFORE picking top-N!
+@inline
+@overflow(wrap)
+priv fn score_match(hay: [u8], start: u64, end: u64, match_off: u64, qlen: u64, flags: u16) -> i32 {
+    let hlen = end - start
+    let is_dir = (flags & FLAG_DIR) != 0u16
+    let is_app = (flags & FLAG_APP_OR_LNK) != 0u16
+    let s: i32 = 100
+    if match_off == 0u64 {
+        if qlen == hlen {
+            if is_app {
+                s += 1700 // exact app/shortcut filename
+            } else if is_dir {
+                s += 1300 // exact folder name
+            } else {
+                s += 1450 // exact file name
+            }
+        } else if is_stem_exact(hay, start, end, qlen) {
+            if is_app {
+                s += 1700 // exact app/shortcut stem (e.g. "explorer" -> "explorer.exe")
+            } else {
+                s += 1250 // exact file stem (e.g. "resume" -> "Resume.pdf")
+            }
+        } else {
+            s += 700 // prefix match
+            if is_app { s += 450 }
+        }
+    } else if is_boundary_byte(hay[start + match_off - 1u64]) {
+        s += 320 // word/extension boundary match
+        if is_app { s += 450 }
+    } else if is_app {
+        s += 450 // substring match on an app/shortcut still beats junk
+    }
+    s += tier_score_adj(flags)
+    if hlen < 64u64 {
+        s += (64u64 - hlen).to_i32()
+    }
+    s
+}
+
+/// Inserts a hit into a sorted descending top-`limit` buffer (`SearchHit`), evicting the weakest.
+@overflow(wrap)
+priv fn insert_top_hit(mut hits: Vec<SearchHit>, limit: u64, hit: SearchHit) {
+    let n = hits.len()
+    if n >= limit {
+        let last = hits[n - 1u64]
+        if hit.score < last.score { return }
+        if hit.score == last.score && hit.entry_idx >= last.entry_idx { return }
+    }
+    if n < limit {
+        hits.push(hit)
+    } else {
+        hits[n - 1u64] = hit
+    }
+    let i = hits.len() - 1u64
+    while i > 0u64 {
+        let prev = hits[i - 1u64]
+        let cur = hits[i]
+        let better = cur.score > prev.score || (cur.score == prev.score && cur.entry_idx < prev.entry_idx)
+        if !better { break }
+        hits[i - 1u64] = cur
+        hits[i] = prev
+        i -= 1u64
+    }
+}
+
+/// Lowercases an ASCII query once.
+pub fn lowercase_query(query: str) -> Vec<u8> {
+    let q_bytes: Vec<u8> = Vec.with_capacity<u8>(query.len())
+    let i: u64 = 0u64
+    while i < query.len() {
+        q_bytes.push(ascii_lower(query.byte(i)))
+        i += 1u64
+    }
+    q_bytes
+}
+
+/// Checks bytes `1..last_off` of a candidate match inside `hay[cand..cand+qlen]`.
+@inline
+@overflow(wrap)
+priv fn match_middle(hay: [u8], cand: u64, q_lower: [u8], last_off: u64) -> bool {
+    let k: u64 = 1u64
+    while k < last_off {
+        if ascii_lower(hay[cand + k]) != q_lower[k] {
+            return false
+        }
+        k += 1u64
+    }
+    true
+}
+
+/// Advances `cur_i` monotonically to the entry containing byte offset `cand` inside `hay`.
+/// Requires `entries[1..n]` to be ordered by non-decreasing `name_off`.
+@inline
+@overflow(wrap)
+priv fn advance_entry_for_offset(ents: [Entry], n: u64, mut cur_i: u64, cand: u64) -> u64 {
+    while cur_i < n {
+        let e = ents[cur_i]
+        let end = e.name_off.to_u64() + e.name_len.to_u64()
+        if cand < end {
+            return cur_i
+        }
+        cur_i += 1u64
+    }
+    n
+}
+
+@inline
+@overflow(wrap)
+priv fn eval_candidate(
+    hay: [u8],
+    ents: [Entry],
+    n: u64,
+    scan_end: u64,
+    cand: u64,
+    q_lower: [u8],
+    qlen: u64,
+    last_off: u64,
+    skip_mask: u16,
+    limit: u64,
+    mut cur_i: u64,
+    mut last_hit_i: u64,
+    mut matches: u64,
+    mut hits: Vec<SearchHit>,
+) {
+    // Advance monotonic cursor to owning entry (skips base entries renamed into the tail region >= scan_end).
+    while cur_i < n {
+        let e = ents[cur_i]
+        let start = e.name_off.to_u64()
+        if start >= scan_end {
+            cur_i += 1u64
+            continue
+        }
+        let end = start + e.name_len.to_u64()
+        if cand < end { break }
+        cur_i += 1u64
+    }
+    if cur_i >= n { return }
+    if cur_i == last_hit_i { return }
+    let e = ents[cur_i]
+    if (e.flags & skip_mask) != 0u16 { return }
+    let start = e.name_off.to_u64()
+    let end = start + e.name_len.to_u64()
+    if cand < start || cand + qlen > end { return }
+    if qlen > 2u64 && !match_middle(hay, cand, q_lower, last_off) { return }
+
+    last_hit_i = cur_i
+    matches += 1u64
+    let sc = score_match(hay, start, end, cand - start, qlen, e.flags)
+    if hits.len() < limit || sc >= hits[hits.len() - 1u64].score {
+        insert_top_hit(mut hits, limit, SearchHit {
+            entry_idx: cur_i.to_u32()
+            score: sc
+            is_dir: e.is_dir()
+        })
+    }
+}
+
+/// Searches all searchable entries (skipping deleted, unresolved, and NTFS internal metadata)
+/// for a case-insensitive substring match against `query`, returning up to `limit` best hits.
+/// Uses a flat 32-byte SIMD scan across `idx.names` (zero extra RAM, zero lowercase copy).
+/// Paths are NOT built here — callers build full paths only for the returned top hits.
+@overflow(wrap)
+pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64) {
+    let hits: Vec<SearchHit> = Vec.with_capacity<SearchHit>(limit)
+    if limit == 0u64 || query.len() == 0u64 {
+        return (move hits, 0u64)
+    }
+    let hay = idx.names.view_of()
+    let scan_end = if idx.tail_start_off > 0u64 && idx.tail_start_off <= hay.len() {
+        idx.tail_start_off
+    } else if idx.tail_entry_idxs.len() > 0u64 {
+        0u64
+    } else {
+        hay.len()
+    }
+    let q_lower = lowercase_query(query)
+    let qlen = q_lower.len()
+    if hay.len() < qlen {
+        return (move hits, 0u64)
+    }
+
+    let q0 = q_lower[0]
+    let q0_up = ascii_upper_of_lower(q0)
+    let last_off = qlen - 1u64
+    let qlast = q_lower[last_off]
+    let qlast_up = ascii_upper_of_lower(qlast)
+
+    let v_q0 = std.simd.u8x32.splat(q0)
+    let v_q0_up = std.simd.u8x32.splat(q0_up)
+    let v_qlast = std.simd.u8x32.splat(qlast)
+    let v_qlast_up = std.simd.u8x32.splat(qlast_up)
+    let q_slice = q_lower.view_of()
+
+    let ents = idx.entries.view_of()
+    let n = idx.base_frn_count
+    if n > ents.len() { n = ents.len() }
+    let skip_mask = if idx.show_other_users {
+        FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL
+    } else {
+        FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL | FLAG_OTHER_USER
+    }
+
+    let matches: u64 = 0u64
+    let cur_i: u64 = 1u64
+    let last_hit_i: u64 = 0u64
+
+    if scan_end >= qlen {
+        let max_start = scan_end - qlen + 1u64
+        let pos: u64 = 0u64
+
+        // Main 32-byte SIMD loop over the strictly ordered base name prefix.
+        while pos + 32u64 <= max_start {
+            let c0 = std.simd.u8x32.load(hay, pos)
+            let m0 = (c0 == v_q0) | (c0 == v_q0_up)
+            let mask: u32 = if qlen == 1u64 {
+                std.simd.boolx32.bitmask(m0)
+            } else {
+                let cl = std.simd.u8x32.load(hay, pos + last_off)
+                let ml = (cl == v_qlast) | (cl == v_qlast_up)
+                std.simd.boolx32.bitmask(m0 & ml)
+            }
+            if mask != 0u32 {
+                let m = mask
+                while m != 0u32 {
+                    let bit = std.u32.trailing_zeros(m)
+                    m = m & (m - 1u32)
+                    let cand = pos + bit.to_u64()
+                    eval_candidate(
+                        hay, ents, n, scan_end, cand, q_slice, qlen, last_off, skip_mask, limit,
+                        mut cur_i, mut last_hit_i, mut matches, mut hits,
+                    )
+                }
+            }
+            pos += 32u64
+        }
+
+        // Scalar tail for the final < 32 positions of the base region.
+        while pos < max_start {
+            let b0 = hay[pos]
+            if b0 == q0 || b0 == q0_up {
+                let bl = hay[pos + last_off]
+                if bl == qlast || bl == qlast_up {
+                    eval_candidate(
+                        hay, ents, n, scan_end, pos, q_slice, qlen, last_off, skip_mask, limit,
+                        mut cur_i, mut last_hit_i, mut matches, mut hits,
+                    )
+                }
+            }
+            pos += 1u64
+        }
+    }
+
+    // Check live-created and live-renamed entries appended after tail_start_off.
+    let ti: u64 = 0u64
+    let tlen = idx.tail_entry_idxs.len()
+    while ti < tlen {
+        let ei_u64 = idx.tail_entry_idxs[ti].to_u64()
+        ti += 1u64
+        if ei_u64 >= ents.len() { continue }
+        let e = ents[ei_u64]
+        if (e.flags & skip_mask) != 0u16 { continue }
+        let start = e.name_off.to_u64()
+        // Only check once at its current offset (avoid double-counting entries renamed multiple times).
+        if start < scan_end { continue }
+        let already = false
+        let prev_t: u64 = 0u64
+        while prev_t + 1u64 < ti {
+            if idx.tail_entry_idxs[prev_t].to_u64() == ei_u64 {
+                already = true
+                break
+            }
+            prev_t += 1u64
+        }
+        if already { continue }
+        let end = start + e.name_len.to_u64()
+        if end - start < qlen { continue }
+        let max_p = end - qlen
+        let p = start
+        while p <= max_p {
+            let b0 = hay[p]
+            if (b0 == q0 || b0 == q0_up) {
+                let bl = hay[p + last_off]
+                if (bl == qlast || bl == qlast_up) && (qlen <= 2u64 || match_middle(hay, p, q_slice, last_off)) {
+                    matches += 1u64
+                    let sc = score_match(hay, start, end, p - start, qlen, e.flags)
+                    if hits.len() < limit || sc >= hits[hits.len() - 1u64].score {
+                        insert_top_hit(mut hits, limit, SearchHit {
+                            entry_idx: ei_u64.to_u32()
+                            score: sc
+                            is_dir: e.is_dir()
+                        })
+                    }
+                    break
+                }
+            }
+            p += 1u64
+        }
+    }
+
+    (move hits, matches)
+}
+
+/// Searches strictly by match count + top-20 hits using a flat SIMD scan.
+/// Returns `(top_hits, total_match_count)`.
+pub fn Index.search_top20(idx: Index, query: str) -> (Vec<SearchHit>, u64) {
+    idx.search(query, 20u64)
+}

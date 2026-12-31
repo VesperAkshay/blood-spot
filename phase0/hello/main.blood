@@ -1,0 +1,12 @@
+namespace hello
+
+pub fn greeting(name: str) -> str {
+    "Hello from Blood 0.0.28 on Windows, $name!\n"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(greeting("Spotlight"))?
+    }
+    0u8
+}

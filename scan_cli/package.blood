@@ -1,0 +1,8 @@
+Package {
+    name: "scan_cli"
+    entry: "scan_cli.main"
+    deps: [
+        Dep { name: "index" }
+        Dep { name: "win32", allow_ffi: true }
+    ]
+}

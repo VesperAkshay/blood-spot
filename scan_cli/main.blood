@@ -1,0 +1,737 @@
+/// Phase 3 CLI: read-only NTFS initial scan + USN Journal live updates + compaction + search.
+/// Saves `journal_id` and `next_usn` BEFORE the initial scan and replays immediately afterward
+/// so changes occurring during the scan are never lost.
+namespace scan_cli
+
+priv const IO_BUF_BYTES: u64 = 262144u64 // 256 KiB (benchmarked in Phase 2)
+
+struct CliConfig {
+    drive: u8
+    mode: index.LookupMode
+    trim: bool
+    buf_bytes: u64
+    dump_paths: Option<str>
+    run_bench: bool
+    synth_bench: bool
+    single_query: Option<str>
+    interactive: bool
+    watch: bool
+    idle_ms: u64
+    stop_file: Option<str>
+    report_file: Option<str>
+}
+
+fn drive_str(drive: u8) -> str {
+    let b: [u8; 1] = [drive]
+    std.text.from_utf8_lossy(b)
+}
+
+fn write_line(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$s\n")? } catch { std.sys.IoError { .. } => { return } }
+}
+
+fn fmt_mb(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1_048_576u64
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    "${whole}.${frac} MB"
+}
+
+fn fmt_tenths(num: u64, den: u64) -> str {
+    if den == 0u64 { return "0.0" }
+    let tenths = (num * 10u64) / den
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    "${whole}.${frac}"
+}
+
+fn fmt_ms_us(ns: u64) -> str {
+    let us = ns / 1_000u64
+    let whole = us / 1_000u64
+    let frac = (us % 1_000u64) / 10u64
+    let pad = if frac < 10u64 { "0" } else { "" }
+    "${whole}.${pad}${frac} ms"
+}
+
+fn fmt_cpu_pct(cpu_100ns: u64, wall_ns: u64) -> str {
+    if wall_ns == 0u64 { return "0.00%" }
+    // cpu_ns = cpu_100ns * 100; pct * 100 = (cpu_100ns * 1_000_000) / wall_ns
+    let bp = (cpu_100ns * 1_000_000u64) / wall_ns
+    let whole = bp / 100u64
+    let frac = bp % 100u64
+    let pad = if frac < 10u64 { "0" } else { "" }
+    "${whole}.${pad}${frac}%"
+}
+
+fn parse_u64_default(s: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => fallback
+        std.Overflow {} => fallback
+    }
+}
+
+fn parse_args() -> CliConfig needs { std.sys.Env } {
+    let cfg = CliConfig {
+        drive: 'C'
+        mode: .BSearch
+        trim: false
+        buf_bytes: IO_BUF_BYTES
+        dump_paths: .None
+        run_bench: false
+        synth_bench: false
+        single_query: .None
+        interactive: false
+        watch: false
+        idle_ms: 0u64
+        stop_file: .None
+        report_file: .None
+    }
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--backend" && i + 1u64 < args.len() {
+            let v = args[i + 1u64]
+            if v == "map" { cfg.mode = .Map } else if v == "bsearch" { cfg.mode = .BSearch }
+            i += 2u64
+        } else if a == "--trim" {
+            cfg.trim = true
+            i += 1u64
+        } else if a == "--buf-kb" && i + 1u64 < args.len() {
+            let kb = parse_u64_default(args[i + 1u64], 256u64)
+            if kb >= 16u64 && kb <= 16384u64 { cfg.buf_bytes = kb * 1024u64 }
+            i += 2u64
+        } else if a == "--dump-paths" && i + 1u64 < args.len() {
+            cfg.dump_paths = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--stop-file" && i + 1u64 < args.len() {
+            cfg.stop_file = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--report-file" && i + 1u64 < args.len() {
+            cfg.report_file = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--idle-ms" && i + 1u64 < args.len() {
+            cfg.idle_ms = parse_u64_default(args[i + 1u64], 0u64)
+            i += 2u64
+        } else if a == "--watch" {
+            cfg.watch = true
+            i += 1u64
+        } else if a == "--bench" {
+            cfg.run_bench = true
+            i += 1u64
+        } else if a == "--synth-bench" {
+            cfg.synth_bench = true
+            i += 1u64
+        } else if a == "--query" && i + 1u64 < args.len() {
+            cfg.single_query = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--search" {
+            cfg.interactive = true
+            i += 1u64
+        } else if a.len() == 1u64 {
+            match win32.normalize_drive_letter(a.byte(0u64)) {
+                .Some(u) => cfg.drive = u
+                .None => ()
+            }
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    cfg
+}
+
+fn mem_summary(label: str) -> str needs { win32.Kernel32 } {
+    match win32.query_process_memory() {
+        .Some(pm) => {
+            if pm.has_private_ws {
+                "$label: WS=${fmt_mb(pm.working_set_bytes)}  PrivateWS=${fmt_mb(pm.private_working_set_bytes)}  PeakWS=${fmt_mb(pm.peak_working_set_bytes)}  PrivateCommit=${fmt_mb(pm.private_bytes)}  PeakCommit=${fmt_mb(pm.peak_private_bytes)}"
+            } else {
+                "$label: WS=${fmt_mb(pm.working_set_bytes)}  PrivateWS=n/a  PeakWS=${fmt_mb(pm.peak_working_set_bytes)}  PrivateCommit=${fmt_mb(pm.private_bytes)}  PeakCommit=${fmt_mb(pm.peak_private_bytes)}"
+            }
+        }
+        .None => "$label: unavailable"
+    }
+}
+
+fn print_mem(label: str) needs { std.sys.Stdio, win32.Kernel32 } {
+    write_line(mem_summary(label))
+}
+
+fn write_all_paths(idx: index.Index, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let t0 = std.perf.now_ns()
+    let data: Vec<u8> = Vec.with_capacity<u8>(idx.entries.len() * 80u64)
+    let line_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    let n = idx.entries.len()
+    let i: u64 = 1u64
+    let written: u64 = 0u64
+    while i < n {
+        let e = idx.entries[i]
+        if !e.is_deleted() {
+            let _ = idx.build_path(i.to_u32(), mut line_buf)
+            data.push_bytes(line_buf.view_of())
+            data.push('\n')
+            written += 1u64
+        }
+        i += 1u64
+    }
+    let bytes_len = data.len()
+    let ok = try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            write_line("ERROR: write failed dumping paths to '$path' ($kind)")
+            false
+        }
+    }
+    if ok {
+        let ms = (std.perf.now_ns() - t0) / 1_000_000u64
+        write_line("Dumped $written live paths (${fmt_mb(bytes_len)}) to $path in ${ms} ms")
+    }
+}
+
+fn run_query_and_print(idx: index.Index, q: str, show_limit: u64) needs { std.sys.Stdio } {
+    let t0 = std.perf.now_ns()
+    let (hits, total) = idx.search_top20(q)
+    let t_search = std.perf.now_ns()
+    let paths: Vec<str> = Vec.with_capacity<str>(hits.len())
+    let i: u64 = 0u64
+    while i < hits.len() && i < show_limit {
+        paths.push(idx.build_path_str(hits[i].entry_idx))
+        i += 1u64
+    }
+    let t_done = std.perf.now_ns()
+    write_line("Query \"$q\" (len=${q.len()}): $total matches | search=${fmt_ms_us(t_search - t0)} | total+paths=${fmt_ms_us(t_done - t0)}")
+    let j: u64 = 0u64
+    while j < paths.len() {
+        let h = hits[j]
+        let kind = if h.is_dir { "D" } else { "F" }
+        write_line("  [${j + 1u64}] ($kind score=${h.score}) ${paths[j]}")
+        j += 1u64
+    }
+}
+
+fn win_err_exit(op: str, err: win32.WinError, root_str: str) -> u8 needs { std.sys.Stdio } {
+    match err {
+        win32.WinError.AccessDenied => {
+            write_line("ERROR: Access denied during $op on $root_str (Win32 error 5).")
+            write_line("Scanning the NTFS MFT requires an elevated (Administrator) terminal.")
+            5u8
+        }
+        win32.WinError.InvalidDrive => {
+            write_line("ERROR: Invalid drive $root_str.")
+            1u8
+        }
+        win32.WinError.NotNtfs { fs_name } => {
+            write_line("ERROR: Drive $root_str is $fs_name, not NTFS.")
+            2u8
+        }
+        win32.WinError.JournalUnavailable { code } => {
+            write_line("ERROR: USN journal unavailable on $root_str (Win32 error $code).")
+            3u8
+        }
+        win32.WinError.JournalWrapped { code } => {
+            write_line("ERROR: USN journal wrapped on $root_str (Win32 error $code).")
+            3u8
+        }
+        win32.WinError.OpenFailed { code } => {
+            write_line("ERROR: Open failed during $op (Win32 error $code).")
+            1u8
+        }
+        win32.WinError.IoFailed { code } => {
+            write_line("ERROR: IO failed during $op (Win32 error $code).")
+            1u8
+        }
+    }
+}
+
+struct ScanSnapshot {
+    idx: index.Index
+    journal_id: u64
+    replay_usn: i64
+    enum_ms: u64
+    fin_ms: u64
+    records: u64
+    chunks: u64
+    skipped_non_v2: u64
+}
+
+/// Saves `journal_id` and `next_usn` BEFORE running `FSCTL_ENUM_USN_DATA`, then finalizes.
+fn scan_volume_snapshot(
+    vh: win32.VolumeHandle,
+    drive: u8,
+    mode: index.LookupMode,
+    trim: bool,
+    buf_bytes: u64,
+) -> ScanSnapshot needs { win32.Kernel32 } fails { win32.WinError } {
+    // Capture journal cursor BEFORE scanning so any file change during the scan is replayed!
+    let journal = vh.query_journal()?
+    let saved_id = journal.journal_id
+    let saved_usn = journal.next_usn
+    let root_frn = win32.query_root_frn(drive)
+
+    let idx = index.Index.new(drive, root_frn, 262144u64, mode)
+    let scan_buf: Vec<u8> = Vec.filled<u8>(buf_bytes, 0u8)
+    let name_utf8: Vec<u8> = Vec.with_capacity<u8>(512u64)
+
+    let t0 = std.perf.now_ns()
+    let start_frn: u64 = 0u64
+    let chunks: u64 = 0u64
+    let records: u64 = 0u64
+    let skipped_non_v2: u64 = 0u64
+
+    loop {
+        let ret = vh.enum_usn_chunk(start_frn, 0i64, saved_usn, mut scan_buf.view_of_mut())?
+        if ret < 8u32 { break }
+        chunks += 1u64
+        let limit = ret.to_u64()
+        let next_frn = win32.read_u64_le(scan_buf.view_of(), 0u64)
+        let off: u64 = 8u64
+        while off < limit {
+            match win32.parse_usn_record_v2(scan_buf.view_of(), off, limit) {
+                .Some(rec) => {
+                    win32.utf16le_to_utf8(
+                        scan_buf.view_of(),
+                        off + rec.name_off.to_u64(),
+                        rec.name_len.to_u64(),
+                        mut name_utf8,
+                    )
+                    let is_dir = (rec.attrs & win32.FILE_ATTRIBUTE_DIRECTORY) != 0u32
+                    let _ = idx.add_scanned(rec.frn, rec.parent_frn, name_utf8.view_of(), is_dir)
+                    records += 1u64
+                    off += rec.record_len.to_u64()
+                }
+                .None => {
+                    if limit - off < 4u64 { break }
+                    let rlen = win32.read_u32_le(scan_buf.view_of(), off)
+                    if rlen < 8u32 || rlen.to_u64() > limit - off { break }
+                    skipped_non_v2 += 1u64
+                    off += rlen.to_u64()
+                }
+            }
+        }
+        if next_frn == start_frn || next_frn == 0u64 { break }
+        start_frn = next_frn
+    }
+
+    let t_enum = std.perf.now_ns()
+    idx.finalize(trim)
+    let t_done = std.perf.now_ns()
+    let _ = std.mem.replace<Vec<u8>>(mut scan_buf, Vec.new<u8>())
+    let _ = std.mem.replace<Vec<u8>>(mut name_utf8, Vec.new<u8>())
+
+    ScanSnapshot {
+        idx
+        journal_id: saved_id
+        replay_usn: saved_usn
+        enum_ms: (t_enum - t0) / 1_000_000u64
+        fin_ms: (t_done - t_enum) / 1_000_000u64
+        records
+        chunks
+        skipped_non_v2
+    }
+}
+
+struct DrainResult {
+    next_usn: i64
+    events: u64
+    creates: u64
+    deletes: u64
+    renames: u64
+    needs_rescan: bool
+    rescan_reason: str
+}
+
+/// Drains all currently available USN Journal records starting at `start_usn`.
+fn drain_usn_journal(
+    vh: win32.VolumeHandle,
+    mut idx: index.Index,
+    journal_id: u64,
+    start_usn: i64,
+    mut read_buf: Vec<u8>,
+    mut name_utf8: Vec<u8>,
+) -> DrainResult needs { win32.Kernel32 } {
+    let cur_usn = start_usn
+    let events: u64 = 0u64
+    let creates: u64 = 0u64
+    let deletes: u64 = 0u64
+    let renames: u64 = 0u64
+    let needs_rescan = false
+    let rescan_reason = ""
+
+    loop {
+        let ret = try {
+            vh.read_usn_chunk(cur_usn, journal_id, win32.SPOTLIGHT_REASON_MASK, mut read_buf.view_of_mut())?
+        } catch {
+            win32.WinError.JournalWrapped { code } => {
+                needs_rescan = true
+                rescan_reason = "journal_wrapped_$code"
+                break
+            }
+            win32.WinError.JournalUnavailable { code } => {
+                needs_rescan = true
+                rescan_reason = "journal_unavailable_$code"
+                break
+            }
+            win32.WinError.AccessDenied => {
+                needs_rescan = true
+                rescan_reason = "access_denied"
+                break
+            }
+            win32.WinError.IoFailed { code } => {
+                needs_rescan = true
+                rescan_reason = "io_failed_$code"
+                break
+            }
+            win32.WinError.InvalidDrive => {
+                needs_rescan = true
+                rescan_reason = "invalid_drive"
+                break
+            }
+            win32.WinError.NotNtfs { .. } => {
+                needs_rescan = true
+                rescan_reason = "not_ntfs"
+                break
+            }
+            win32.WinError.OpenFailed { code } => {
+                needs_rescan = true
+                rescan_reason = "open_failed_$code"
+                break
+            }
+        }
+        if ret < 8u32 { break }
+        let limit = ret.to_u64()
+        let next_usn = win32.read_i64_le(read_buf.view_of(), 0u64)
+        let batch_records: u64 = 0u64
+        let off: u64 = 8u64
+        while off < limit {
+            match win32.parse_usn_record_v2(read_buf.view_of(), off, limit) {
+                .Some(rec) => {
+                    win32.utf16le_to_utf8(
+                        read_buf.view_of(),
+                        off + rec.name_off.to_u64(),
+                        rec.name_len.to_u64(),
+                        mut name_utf8,
+                    )
+                    let is_dir = (rec.attrs & win32.FILE_ATTRIBUTE_DIRECTORY) != 0u32
+                    let outcome = idx.apply_usn_event(
+                        rec.frn,
+                        rec.parent_frn,
+                        name_utf8.view_of(),
+                        rec.reason,
+                        is_dir,
+                    )
+                    events += 1u64
+                    batch_records += 1u64
+                    match outcome {
+                        .Created => creates += 1u64
+                        .Deleted => deletes += 1u64
+                        .RenamedOrMoved => renames += 1u64
+                        _ => ()
+                    }
+                    off += rec.record_len.to_u64()
+                }
+                .None => {
+                    if limit - off < 4u64 { break }
+                    let rlen = win32.read_u32_le(read_buf.view_of(), off)
+                    if rlen < 8u32 || rlen.to_u64() > limit - off { break }
+                    off += rlen.to_u64()
+                }
+            }
+        }
+        if next_usn <= cur_usn || batch_records == 0u64 {
+            cur_usn = if next_usn > cur_usn { next_usn } else { cur_usn }
+            break
+        }
+        cur_usn = next_usn
+    }
+
+    if events > 0u64 {
+        let _ = idx.resolve_pending_parents()
+    }
+
+    DrainResult {
+        next_usn: cur_usn
+        events
+        creates
+        deletes
+        renames
+        needs_rescan
+        rescan_reason
+    }
+}
+
+fn build_synth_index() -> index.Index {
+    let root_frn: u64 = 5u64
+    let idx = index.Index.new('C', root_frn, 1_743_000u64, .BSearch)
+    let names_pool: [str; 8] = [
+        "system_component_module.dll",
+        "application_config_data.json",
+        "document_archive_2026.pdf",
+        "index_worker_cache_entry.bin",
+        "Microsoft.Windows.Runtime.dat",
+        "network_protocol_handler.sys",
+        "user_profile_thumbnail_v2.png",
+        "build_artifact_manifest.toml",
+    ]
+    let d1 = idx.add_scanned(10u64, root_frn, "Windows", true)
+    let d2 = idx.add_scanned(11u64, 10u64, "System32", true)
+    let i: u64 = 0u64
+    while i < 1_740_000u64 {
+        let p = if (i & 1u64) == 0u64 { 10u64 } else { 11u64 }
+        let nm = names_pool[i & 7u64]
+        let _ = idx.add_scanned(100u64 + i, p, nm, false)
+        i += 1u64
+    }
+    let _ = idx.add_scanned(2_000_001u64, 11u64, "explorer.exe", false)
+    let _ = idx.add_scanned(2_000_002u64, 11u64, "Settings.exe", false)
+    let _ = d1
+    let _ = d2
+    idx.finalize(false)
+    idx
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, win32.Kernel32 } {
+        let cfg = parse_args()
+        if cfg.synth_bench {
+            let synth = build_synth_index()
+            write_line("=== Synthetic 1.74M-entry SIMD Search Benchmark (no admin) ===")
+            let st = synth.stats()
+            write_line("Entries: ${st.live_entries}  Names: ${fmt_mb(st.names_bytes)}  Total index: ${fmt_mb(st.total_index_bytes)}")
+            run_query_and_print(synth, "a", 3u64)
+            run_query_and_print(synth, "exe", 3u64)
+            run_query_and_print(synth, "explorer", 3u64)
+            run_query_and_print(synth, "settings", 3u64)
+            return 0u8
+        }
+
+        let dl = drive_str(cfg.drive)
+        let root_str = "${dl}:\\"
+        let mode_str = match cfg.mode {
+            .Map => "map"
+            .BSearch => "bsearch"
+        }
+        write_line("Blood Spotlight Phase 3 — drive=$root_str backend=$mode_str trim=${cfg.trim} buf_kb=${cfg.buf_bytes / 1024u64}")
+        print_mem("Startup RAM")
+
+        let fs = try { win32.volume_fs_name(cfg.drive)? } catch {
+            err => return win_err_exit("volume_fs_name", err, root_str)
+        }
+        let vh = try { win32.VolumeHandle.open_read_only(cfg.drive)? } catch {
+            err => return win_err_exit("open_read_only", err, root_str)
+        }
+        defer vh.close()
+
+        let snap = try { scan_volume_snapshot(vh, cfg.drive, cfg.mode, cfg.trim, cfg.buf_bytes)? } catch {
+            err => return win_err_exit("scan_volume_snapshot", err, root_str)
+        }
+        let idx = move snap.idx
+        let journal_id = snap.journal_id
+        let cur_usn = snap.replay_usn
+
+        write_line("FS=$fs  JournalID=$journal_id  SavedUsn=$cur_usn  RootFRN=${idx.root_frn}")
+        if cfg.mode is .BSearch && idx.out_of_order_count > 0u64 {
+            write_line("ASSERT FAIL: ${idx.out_of_order_count} out-of-order MFT record numbers during scan!")
+            return 4u8
+        }
+
+        // Immediately replay any USN records created DURING the initial scan.
+        let read_buf: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+        let name_utf8: Vec<u8> = Vec.with_capacity<u8>(512u64)
+        let replay = drain_usn_journal(vh, mut idx, journal_id, cur_usn, mut read_buf, mut name_utf8)
+        cur_usn = replay.next_usn
+        write_line("Initial scan replay: ${replay.events} events (creates=${replay.creates} deletes=${replay.deletes} renames=${replay.renames}) -> NextUsn=$cur_usn")
+
+        let st = idx.stats()
+        write_line("Entries total : ${st.live_entries}  (files: ${st.live_files}, dirs: ${st.live_dirs})")
+        write_line("Unresolved    : ${st.unresolved_parents}  |  Internal hidden: ${st.internal_hidden}  |  Out-of-order MFT: ${st.out_of_order_frns}")
+        write_line("Scan time     : ${snap.enum_ms + snap.fin_ms} ms  (enum: ${snap.enum_ms} ms, finalize: ${snap.fin_ms} ms)")
+        write_line("Total index   : ${st.total_index_bytes} B (${fmt_mb(st.total_index_bytes)}, ${fmt_tenths(st.total_index_bytes, st.live_entries)} B/entry, ${fmt_tenths(st.total_index_bytes, st.live_files)} B/file)")
+        print_mem("Idle RAM")
+
+        if cfg.watch {
+            write_line("READY journal_id=$journal_id next_usn=$cur_usn live_entries=${st.live_entries}")
+            let total_events: u64 = replay.events
+            let total_creates: u64 = replay.creates
+            let total_deletes: u64 = replay.deletes
+            let total_renames: u64 = replay.renames
+            let rescans: u64 = 0u64
+
+            // Measure idle CPU over --idle-ms window first if requested.
+            if cfg.idle_ms > 0u64 {
+                let cpu0 = win32.query_process_times()
+                let wall0 = std.perf.now_ns()
+                let idle_end = wall0 + cfg.idle_ms * 1_000_000u64
+                while std.perf.now_ns() < idle_end {
+                    let dr = drain_usn_journal(vh, mut idx, journal_id, cur_usn, mut read_buf, mut name_utf8)
+                    cur_usn = dr.next_usn
+                    total_events += dr.events
+                    total_creates += dr.creates
+                    total_deletes += dr.deletes
+                    total_renames += dr.renames
+                    if dr.events == 0u64 {
+                        win32.sleep_ms(250u32)
+                    }
+                }
+                let wall_ns = std.perf.now_ns() - wall0
+                let cpu1 = win32.query_process_times()
+                match (cpu0, cpu1) {
+                    (.Some(t0), .Some(t1)) => {
+                        let dcpu = (t1.kernel_100ns - t0.kernel_100ns) + (t1.user_100ns - t0.user_100ns)
+                        let cpu_ms = dcpu / 10_000u64
+                        write_line("IDLE_CPU wall_ms=${wall_ns / 1_000_000u64} cpu_ms=$cpu_ms pct=${fmt_cpu_pct(dcpu, wall_ns)}")
+                    }
+                    _ => write_line("IDLE_CPU unavailable")
+                }
+            }
+
+            let last_check_ns = std.perf.now_ns()
+            let stop_after_ms: u64 = if cfg.stop_file is .Some(_) { 0u64 } else { 30000u64 }
+            let loop_start_ns = std.perf.now_ns()
+            loop {
+                match cfg.stop_file {
+                    .Some(sf) => {
+                        let stop_now = try { std.sys.Fs.exists(sf)? } catch {
+                            std.sys.IoError { .. } => false
+                        }
+                        if stop_now {
+                            write_line("STOP_FILE detected: $sf")
+                            break
+                        }
+                    }
+                    .None => {
+                        if (std.perf.now_ns() - loop_start_ns) / 1_000_000u64 >= stop_after_ms {
+                            break
+                        }
+                    }
+                }
+
+                // Periodic journal ID / wrap check every 5s.
+                let now_ns = std.perf.now_ns()
+                if now_ns - last_check_ns >= 5_000_000_000u64 {
+                    last_check_ns = now_ns
+                    let jcheck = try { vh.query_journal()? } catch {
+                        win32.WinError.JournalUnavailable { code } => {
+                            write_line("RESCAN reason=journal_check_unavailable_$code")
+                            rescans += 1u64
+                            let ns = try { scan_volume_snapshot(vh, cfg.drive, cfg.mode, cfg.trim, cfg.buf_bytes)? } catch {
+                                err => return win_err_exit("rescan", err, root_str)
+                            }
+                            idx = move ns.idx
+                            journal_id = ns.journal_id
+                            cur_usn = ns.replay_usn
+                            continue
+                        }
+                        _ => {
+                            write_line("RESCAN reason=journal_check_failed")
+                            rescans += 1u64
+                            let ns = try { scan_volume_snapshot(vh, cfg.drive, cfg.mode, cfg.trim, cfg.buf_bytes)? } catch {
+                                err => return win_err_exit("rescan", err, root_str)
+                            }
+                            idx = move ns.idx
+                            journal_id = ns.journal_id
+                            cur_usn = ns.replay_usn
+                            continue
+                        }
+                    }
+                    if !index.check_journal_continuity(journal_id, cur_usn, jcheck.journal_id, jcheck.first_usn) {
+                        write_line("RESCAN reason=journal_continuity_broken old_id=$journal_id new_id=${jcheck.journal_id} cur_usn=$cur_usn first_usn=${jcheck.first_usn}")
+                        rescans += 1u64
+                        let ns = try { scan_volume_snapshot(vh, cfg.drive, cfg.mode, cfg.trim, cfg.buf_bytes)? } catch {
+                            err => return win_err_exit("rescan", err, root_str)
+                        }
+                        idx = move ns.idx
+                        journal_id = ns.journal_id
+                        cur_usn = ns.replay_usn
+                        continue
+                    }
+                }
+
+                let dr = drain_usn_journal(vh, mut idx, journal_id, cur_usn, mut read_buf, mut name_utf8)
+                if dr.needs_rescan {
+                    write_line("RESCAN reason=${dr.rescan_reason}")
+                    rescans += 1u64
+                    let ns = try { scan_volume_snapshot(vh, cfg.drive, cfg.mode, cfg.trim, cfg.buf_bytes)? } catch {
+                        err => return win_err_exit("rescan", err, root_str)
+                    }
+                    idx = move ns.idx
+                    journal_id = ns.journal_id
+                    cur_usn = ns.replay_usn
+                    continue
+                }
+                cur_usn = dr.next_usn
+                if dr.events > 0u64 {
+                    total_events += dr.events
+                    total_creates += dr.creates
+                    total_deletes += dr.deletes
+                    total_renames += dr.renames
+                    write_line("USN batch: +${dr.events} (c=${dr.creates} d=${dr.deletes} r=${dr.renames}) | live=${idx.file_count + idx.dir_count} deleted=${idx.deleted_count} dead=${fmt_mb(idx.dead_name_bytes)}")
+                }
+                if idx.should_compact() {
+                    let before_st = idx.stats()
+                    let before_mem = mem_summary("RAM before compact")
+                    let tc0 = std.perf.now_ns()
+                    idx.compact()
+                    let tc_ms = (std.perf.now_ns() - tc0) / 1_000_000u64
+                    let after_st = idx.stats()
+                    write_line("COMPACT #${after_st.compactions} in ${tc_ms} ms: names ${fmt_mb(before_st.names_bytes)}->${fmt_mb(after_st.names_bytes)}, slots ${before_st.total_slots}->${after_st.total_slots}, dead=${before_st.dead_name_bytes}->0, deleted=${before_st.deleted_entries}->0")
+                    write_line(before_mem)
+                    print_mem("RAM after compact")
+                }
+                if dr.events == 0u64 {
+                    win32.sleep_ms(250u32)
+                }
+            }
+
+            let fst = idx.stats()
+            write_line("WATCH_SUMMARY events=$total_events creates=$total_creates deletes=$total_deletes renames=$total_renames compactions=${fst.compactions} rescans=$rescans live=${fst.live_entries} (files=${fst.live_files} dirs=${fst.live_dirs}) dead_bytes=${fst.dead_name_bytes} deleted=${fst.deleted_entries}")
+            print_mem("Final Watch RAM")
+        }
+
+        match cfg.dump_paths {
+            .Some(p) => write_all_paths(idx, p)
+            .None => ()
+        }
+
+        if cfg.run_bench {
+            write_line("")
+            write_line("=== Search Benchmarks (case-insensitive SIMD, zero lowercase copy) ===")
+            run_query_and_print(idx, "a", 5u64)
+            run_query_and_print(idx, "exe", 5u64)
+            run_query_and_print(idx, "explorer", 5u64)
+            run_query_and_print(idx, "settings", 5u64)
+        }
+
+        match cfg.single_query {
+            .Some(q) => {
+                write_line("")
+                run_query_and_print(idx, q, 20u64)
+            }
+            .None => ()
+        }
+
+        if cfg.interactive {
+            write_line("")
+            write_line("Interactive search ready (type a query and press Enter; empty line quits):")
+            let line_bytes = std.bytes.Bytes.with_capacity(256u64)
+            loop {
+                let _ = try { std.sys.Stdio.write_out("> ")? } catch { std.sys.IoError { .. } => break }
+                line_bytes.clear()
+                let read_n = try { std.sys.Stdio.read_in(mut line_bytes)? } catch { std.sys.IoError { .. } => break }
+                if read_n == 0u64 { break }
+                let q_raw = try { line_bytes.to_str()? } catch {
+                    std.Malformed { .. } => {
+                        write_line("(invalid UTF-8 input ignored)")
+                        continue
+                    }
+                }
+                let q = q_raw.trim()
+                if q.len() == 0u64 { break }
+                run_query_and_print(idx, q, 20u64)
+            }
+        }
+        0u8
+    }
+}

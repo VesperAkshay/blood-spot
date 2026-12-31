@@ -1,0 +1,106 @@
+namespace ipc
+
+test "status request and response round-trip" {
+    let req_frame = encode_request(.Status)?
+    let plen = decode_frame_len(req_frame.view_of()[0..4], MAX_REQ_BYTES)?
+    assert plen == 4u32
+    let decoded = decode_request_payload(req_frame.view_of()[4..(4 + plen.to_u64())])?
+    assert decoded is .Status
+
+    let resp_frame = encode_status_resp(StatusResp {
+        journal_id: 12345u64
+        next_usn: 67890i64
+        live_files: 1320000u64
+        live_dirs: 422000u64
+        index_bytes: 77100000u64
+        working_set: 82000000u64
+        private_ws: 78000000u64
+        compactions: 1u64
+        rescans: 0u64
+        events_applied: 150000u64
+        ready: true
+        drive: 'C'
+    })
+    let rlen = decode_frame_len(resp_frame.view_of()[0..4], MAX_RESP_BYTES)?
+    match decode_response_payload(resp_frame.view_of()[4..(4 + rlen.to_u64())])? {
+        .Status { info } => {
+            assert info.journal_id == 12345u64
+            assert info.next_usn == 67890i64
+            assert info.live_files == 1320000u64
+            assert info.ready
+            assert info.drive == 'C'
+        }
+        _ => assert false
+    }
+}
+
+test "search request and response round-trip and cap enforcement" {
+    let frame = encode_request(.Search { limit: 200u8, query: "explorer" })?
+    let plen = decode_frame_len(frame.view_of()[0..4], MAX_REQ_BYTES)?
+    match decode_request_payload(frame.view_of()[4..(4 + plen.to_u64())])? {
+        .Search { limit, query } => {
+            assert limit == MAX_RESULTS // clamped to 20
+            assert query == "explorer"
+        }
+        _ => assert false
+    }
+
+    let items: Vec<SearchResultItem> = Vec.new<SearchResultItem>()
+    items.push(SearchResultItem { score: 1156, is_dir: true, path: r"C:\Windows\Explorer" })
+    items.push(SearchResultItem { score: 653, is_dir: false, path: r"C:\Windows\explorer.exe" })
+    let rframe = encode_search_resp(SearchResp {
+        total_matches: 807u64
+        search_us: 10690u32
+        items
+    })
+    let rlen = decode_frame_len(rframe.view_of()[0..4], MAX_RESP_BYTES)?
+    match decode_response_payload(rframe.view_of()[4..(4 + rlen.to_u64())])? {
+        .Search { result } => {
+            assert result.total_matches == 807u64
+            assert result.search_us == 10690u32
+            assert result.items.len() == 2u64
+            assert result.items[0].path == r"C:\Windows\Explorer"
+            assert result.items[0].is_dir
+            assert !result.items[1].is_dir
+        }
+        _ => assert false
+    }
+}
+
+test "protocol rejects malformed, oversized, unknown opcode, bad utf8, and trailing bytes" {
+    // Truncated header
+    let bad_hdr: [u8; 2] = [1u8, 0u8]
+    assert try { let _ = decode_frame_len(bad_hdr, MAX_REQ_BYTES)?; false } catch { ProtoError.Truncated => true, _ => false }
+
+    // Oversized length
+    let big_hdr: [u8; 4] = [0xFFu8, 0xFFu8, 0u8, 0u8]
+    assert try { let _ = decode_frame_len(big_hdr, MAX_REQ_BYTES)?; false } catch { ProtoError.Oversized => true, _ => false }
+
+    // Bad magic
+    let bad_magic: [u8; 4] = ['X', 'Y', 1u8, OP_STATUS]
+    assert try { let _ = decode_request_payload(bad_magic)?; false } catch { ProtoError.BadMagic => true, _ => false }
+
+    // Bad version
+    let bad_ver: [u8; 4] = ['B', 'S', 99u8, OP_STATUS]
+    assert try { let _ = decode_request_payload(bad_ver)?; false } catch { ProtoError.BadVersion => true, _ => false }
+
+    // Disallowed opcodes (open/run/write/delete must never be accepted)
+    let bad_op: [u8; 4] = ['B', 'S', 1u8, 3u8]
+    assert try { let _ = decode_request_payload(bad_op)?; false } catch { ProtoError.BadOpcode { .. } => true, _ => false }
+
+    // Trailing bytes on Status
+    let trail: [u8; 5] = ['B', 'S', 1u8, OP_STATUS, 0u8]
+    assert try { let _ = decode_request_payload(trail)?; false } catch { ProtoError.TrailingBytes => true, _ => false }
+
+    // Invalid UTF-8 in Search query
+    let bad_utf8: [u8; 9] = ['B', 'S', 1u8, OP_SEARCH, 10u8, 2u8, 0u8, 0xFFu8, 0xFEu8]
+    assert try { let _ = decode_request_payload(bad_utf8)?; false } catch { ProtoError.BadUtf8 => true, _ => false }
+
+    // Oversized Search query (> 256 bytes)
+    let long_q = std.text.from_utf8_lossy(Vec.filled<u8>(257u64, 'a').view_of())
+    assert try { let _ = encode_request(.Search { limit: 20u8, query: long_q })?; false } catch { ProtoError.Oversized => true, _ => false }
+
+    // Half-sent Search body
+    let half: [u8; 8] = ['B', 'S', 1u8, OP_SEARCH, 10u8, 5u8, 0u8, 'a']
+    assert try { let _ = decode_request_payload(half)?; false } catch { ProtoError.Truncated => true, _ => false }
+}

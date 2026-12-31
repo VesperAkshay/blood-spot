@@ -1,0 +1,187 @@
+/// Safe non-elevated Windows shell open/reveal and file-time helpers.
+/// NEVER builds command strings — passes literal UTF-16 paths directly to `ShellExecuteW`
+/// and `ILCreateFromPathW` + `SHOpenFolderAndSelectItems`.
+namespace win32
+
+pub const SW_SHOWNORMAL: i32 = 1
+pub const COINIT_APARTMENTTHREADED: u32 = 0x2u32
+pub const GET_FILEEX_INFO_STANDARD: u32 = 0u32
+
+@target(os: "windows")
+pub shareable extern service Shell32 {
+    fn shell_execute_w(
+        hwnd: u64,
+        @ptr op: [u16],
+        @ptr file: [u16],
+        params: u64,
+        dir: u64,
+        show: i32,
+    ) -> u64 = "ShellExecuteW"
+
+    fn il_create_from_path_w(@ptr path: [u16]) -> u64 = "ILCreateFromPathW"
+
+    fn sh_open_folder_and_select_items(
+        pidl_folder: u64,
+        cidl: u32,
+        apidl: u64,
+        flags: u32,
+    ) -> i32 = "SHOpenFolderAndSelectItems"
+
+    fn il_free(pidl: u64) = "ILFree"
+
+    fn co_initialize_ex(reserved: u64, coinit: u32) -> i32 = "CoInitializeEx"
+
+    fn get_file_attributes_ex_w(
+        @ptr name: [u16],
+        info_level: u32,
+        @ptr mut data: [u8],
+    ) -> i32 = "GetFileAttributesExW"
+
+    fn get_system_time_as_filetime(@ptr mut ft: [u8]) = "GetSystemTimeAsFileTime"
+}
+
+/// Decodes UTF-8 `s` into NUL-terminated UTF-16LE `Vec<u16>` (handles BMP, non-ASCII, and
+/// supplementary plane surrogate pairs losslessly — never strips `&`, `"`, `%`, spaces, or Unicode).
+@overflow(wrap)
+pub fn utf8_to_wide_nul(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity<u16>(s.len() + 1u64)
+    let len = s.len()
+    let i: u64 = 0u64
+    while i < len {
+        let b0 = s.byte(i).to_u32()
+        let cp: u32 = 0xFFFDu32
+        if b0 < 0x80u32 {
+            cp = b0
+            i += 1u64
+        } else if (b0 & 0xE0u32) == 0xC0u32 && i + 1u64 < len {
+            let b1 = s.byte(i + 1u64).to_u32()
+            if (b1 & 0xC0u32) == 0x80u32 {
+                cp = ((b0 & 0x1Fu32) << 6) | (b1 & 0x3Fu32)
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        } else if (b0 & 0xF0u32) == 0xE0u32 && i + 2u64 < len {
+            let b1 = s.byte(i + 1u64).to_u32()
+            let b2 = s.byte(i + 2u64).to_u32()
+            if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 {
+                cp = ((b0 & 0x0Fu32) << 12) | ((b1 & 0x3Fu32) << 6) | (b2 & 0x3Fu32)
+                i += 3u64
+            } else {
+                i += 1u64
+            }
+        } else if (b0 & 0xF8u32) == 0xF0u32 && i + 3u64 < len {
+            let b1 = s.byte(i + 1u64).to_u32()
+            let b2 = s.byte(i + 2u64).to_u32()
+            let b3 = s.byte(i + 3u64).to_u32()
+            if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 && (b3 & 0xC0u32) == 0x80u32 {
+                cp = ((b0 & 0x07u32) << 18) | ((b1 & 0x3Fu32) << 12) | ((b2 & 0x3Fu32) << 6) | (b3 & 0x3Fu32)
+                i += 4u64
+            } else {
+                i += 1u64
+            }
+        } else {
+            i += 1u64
+        }
+
+        if cp <= 0xFFFFu32 {
+            out.push(cp.to_u16())
+        } else {
+            let adj = cp - 0x1_0000u32
+            out.push((0xD800u32 + (adj >> 10)).to_u16())
+            out.push((0xDC00u32 + (adj & 0x3FFu32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    out
+}
+
+/// Opens a file or folder through the Windows shell (`ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL)`).
+/// Never builds a command line string; safe for spaces, `&`, `"`, `%`, and Unicode.
+/// Must only be called from the NON-elevated UI process!
+pub fn open_path_shell(path: str) -> bool needs { Shell32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return false }
+    let op_open: [u16; 5] = [111u16, 112u16, 101u16, 110u16, 0u16] // "open\0"
+    let wpath = utf8_to_wide_nul(path)
+    let res = Shell32.shell_execute_w(0u64, op_open, wpath.view_of(), 0u64, 0u64, SW_SHOWNORMAL)
+    res > 32u64
+}
+
+/// Reveals and selects a file or folder in Explorer via `ILCreateFromPathW` + `SHOpenFolderAndSelectItems`.
+/// Never builds a command line string; safe for spaces, `&`, `"`, `%`, and Unicode.
+/// Must only be called from the NON-elevated UI process!
+pub fn reveal_in_explorer(path: str) -> bool needs { Shell32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return false }
+    let _ = Shell32.co_initialize_ex(0u64, COINIT_APARTMENTTHREADED)
+    let wpath = utf8_to_wide_nul(path)
+    let pidl = Shell32.il_create_from_path_w(wpath.view_of())
+    if pidl == 0u64 { return false }
+    let hr = Shell32.sh_open_folder_and_select_items(pidl, 0u32, 0u64, 0u32)
+    Shell32.il_free(pidl)
+    hr >= 0
+}
+
+/// Returns current UTC system time in 100-ns FILETIME units.
+pub fn system_time_100ns() -> u64 needs { Shell32 } {
+    if std.os.target_os() != 2u8 { return 0u64 }
+    let ft: [u8; 8] = [0u8; 8]
+    Shell32.get_system_time_as_filetime(mut ft)
+    read_u64_le(ft, 0u64)
+}
+
+/// Queries a path's last-write time in 100-ns FILETIME units (`0` if inaccessible/missing).
+/// Called lazily only on the top candidates for recency ranking.
+pub fn file_mtime_100ns(path: str) -> u64 needs { Shell32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return 0u64 }
+    let wpath = utf8_to_wide_nul(path)
+    // WIN32_FILE_ATTRIBUTE_DATA (36 bytes): ftLastWriteTime is at offset 20 (8 bytes).
+    let data: [u8; 40] = [0u8; 40]
+    let ok = Shell32.get_file_attributes_ex_w(wpath.view_of(), GET_FILEEX_INFO_STANDARD, mut data)
+    if ok == 0 { return 0u64 }
+    read_u64_le(data, 20u64)
+}
+
+/// Checks if a path exists via `GetFileAttributesExW` (zero allocations beyond wide string).
+pub fn path_exists_w(path: str) -> bool needs { Shell32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return false }
+    let wpath = utf8_to_wide_nul(path)
+    let data: [u8; 40] = [0u8; 40]
+    Shell32.get_file_attributes_ex_w(wpath.view_of(), GET_FILEEX_INFO_STANDARD, mut data) != 0
+}
+
+/// Extracts filename after last `\` if present.
+priv fn basename_of(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == '\\' {
+            return path[(i + 1u64)..path.len()].clone()
+        }
+    }
+    path.clone()
+}
+
+/// Resolves a hardlinked Windows system binary whose MFT parent happened to be
+/// `C:\Windows\WinSxS\amd64_*\<name>.exe` (or `wow64_*\<name>.exe`) to its canonical
+/// `C:\Windows\<name>`, `C:\Windows\System32\<name>`, or `C:\Windows\SysWOW64\<name>` path.
+/// Returns `None` for non-WinSxS paths or when no canonical hardlink exists.
+pub fn resolve_winsxs_system_exe(path: str) -> Option<str> needs { Shell32 } {
+    let lo = std.text.ascii_lower_str(path)
+    let is_amd64 = lo.starts_with(r"c:\windows\winsxs\amd64_")
+    let is_wow64 = lo.starts_with(r"c:\windows\winsxs\wow64_")
+    if !is_amd64 && !is_wow64 { return .None }
+    if lo.contains(r"\r\") || !lo.ends_with(".exe") { return .None }
+    let name = basename_of(path)
+    if name.len() == 0u64 { return .None }
+
+    if is_amd64 {
+        let p_win = "C:\\Windows\\$name"
+        if path_exists_w(p_win) { return .Some(p_win) }
+        let p_sys = "C:\\Windows\\System32\\$name"
+        if path_exists_w(p_sys) { return .Some(p_sys) }
+    } else {
+        let p_wow = "C:\\Windows\\SysWOW64\\$name"
+        if path_exists_w(p_wow) { return .Some(p_wow) }
+    }
+    .None
+}

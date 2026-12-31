@@ -1,0 +1,72 @@
+/// Built-in Windows Settings entries (`ms-settings:*`).
+/// Opened strictly from the non-elevated UI process via `ShellExecuteW` (never command strings).
+namespace spotlight
+
+pub struct BuiltinHit {
+    pub score: i32
+    pub name: str
+    pub subtitle: str
+    pub target: str
+}
+
+priv fn check_builtin(
+    q_lo: str,
+    name: str,
+    subtitle: str,
+    target: str,
+    keywords: str,
+    mut out: Vec<BuiltinHit>,
+) {
+    let n_lo = std.text.ascii_lower_str(name)
+    let score: i32 = 0
+    if n_lo == q_lo {
+        score = 2600
+    } else if n_lo.starts_with(q_lo) {
+        score = 2250
+    } else if n_lo.contains(" $q_lo") || keywords.starts_with(q_lo) || keywords.contains(" $q_lo") {
+        score = 1950
+    } else if n_lo.contains(q_lo) {
+        score = 1600
+    }
+    if score > 0 {
+        out.push(BuiltinHit { score, name: name.clone(), subtitle: subtitle.clone(), target: target.clone() })
+    }
+}
+
+/// Returns matching built-in Windows Settings entries sorted descending by score.
+pub fn match_builtins(query: str) -> Vec<BuiltinHit> {
+    let out: Vec<BuiltinHit> = Vec.new<BuiltinHit>()
+    let q_lo = std.text.ascii_lower_str(query.trim())
+    if q_lo.len() < 2u64 {
+        return out
+    }
+    check_builtin(q_lo, "Settings", "Windows Settings", "ms-settings:", "windows settings preferences system", mut out)
+    check_builtin(q_lo, "Display Settings", "Windows Settings", "ms-settings:display", "display screen resolution brightness monitor settings", mut out)
+    check_builtin(q_lo, "Sound Settings", "Windows Settings", "ms-settings:sound", "sound audio volume speaker mic settings", mut out)
+    check_builtin(q_lo, "Network & Internet", "Windows Settings", "ms-settings:network", "network wifi ethernet vpn internet settings", mut out)
+    check_builtin(q_lo, "Bluetooth & Devices", "Windows Settings", "ms-settings:bluetooth", "bluetooth devices mouse keyboard settings", mut out)
+    check_builtin(q_lo, "Windows Update", "Windows Settings", "ms-settings:windowsupdate", "windows update patches settings", mut out)
+    check_builtin(q_lo, "Apps & Features", "Windows Settings", "ms-settings:appsfeatures", "apps installed uninstall features settings", mut out)
+
+    // Simple insertion sort descending by score (at most 7 entries).
+    let i: u64 = 1u64
+    while i < out.len() {
+        let j = i
+        while j > 0u64 && out[j].score > out[j - 1u64].score {
+            let cur_s = out[j].score
+            let cur_n = out[j].name.clone()
+            let cur_sub = out[j].subtitle.clone()
+            let cur_t = out[j].target.clone()
+            out[j] = BuiltinHit { score: out[j - 1u64].score, name: out[j - 1u64].name.clone(), subtitle: out[j - 1u64].subtitle.clone(), target: out[j - 1u64].target.clone() }
+            out[j - 1u64] = BuiltinHit { score: cur_s, name: cur_n, subtitle: cur_sub, target: cur_t }
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// True for virtual URI entries (like `ms-settings:`) that open via `ShellExecuteW` but cannot be revealed in Explorer.
+pub fn is_builtin_uri(target: str) -> bool {
+    target.starts_with("ms-settings:")
+}

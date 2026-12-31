@@ -1,0 +1,4 @@
+Workspace {
+    members: ["win32", "index", "ipc", "scan_cli", "indexer", "pipe_cli", "spotlight"]
+    toolchain: "0.0.28"
+}

@@ -1,0 +1,185 @@
+namespace panel_probe
+
+@derive(Copy, Eq)
+pub enum Msg {
+    None
+}
+
+@derive(Copy)
+pub struct State {
+    visible: bool = true
+    hotkey_count: u64 = 0u64
+    blur_count: u64 = 0u64
+    focus_count: u64 = 0u64
+    esc_count: u64 = 0u64
+    alt_space_ok: bool = false
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(28u8, 30u8, 36u8, 1.0))
+        pad: ui.Insets.all(18.0)
+        radius: 12.0
+    })
+    v.col("root", ui.Box { h: .Fill, gap: 6.0, style: root }) { mut v =>
+        v.text("title", "Blood Spotlight — Phase 0 Borderless Panel Probe", ui.StyleId.none())
+        v.text("hk", "Alt+Space ok=${s.alt_space_ok}  toggles=${s.hotkey_count}  blur=${s.blur_count}  focus=${s.focus_count}  esc=${s.esc_count}", ui.StyleId.none())
+        v.text("hint", "Press Alt+Space to toggle, Esc to hide, click outside to blur, Ctrl+Q or close to exit.", ui.StyleId.none())
+    }
+}
+
+fn parse_smoke_ms() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i + 1u64 < args.len() {
+        if args[i] == "--smoke-ms" {
+            let parsed = std.num.parse_u64(args[i + 1u64]) catch { _ => 0u64 }
+            return parsed
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+fn write_line(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$s\n")? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let smoke_ms = parse_smoke_ms()
+        let shot_path = "panel_probe.png"
+
+        let panel_w: f32 = 640.0
+        let panel_h: f32 = 104.0
+        let mode = ui.SurfaceMode.FloatingPanel {
+            start_hidden: false
+            focus: ui.PanelFocus.Activating
+            ignores_mouse: false
+            min_w_pt: 0.0
+            min_h_pt: 0.0
+        }
+        let sh = ui.Window.open(panel_w, panel_h, "Blood Spotlight Probe", .Dark, mode)
+        if !sh.is_open() {
+            write_line("FAIL: Window.open(FloatingPanel) returned closed handle")
+            return 2u8
+        }
+        defer sh.close()
+
+        write_line("OK: Window.open(FloatingPanel) handle=${sh.host_handle()}")
+        write_line("CAP_HOTKEYS=${sh.has_cap(ui.CAP_HOTKEYS)}")
+        write_line("CAP_PANEL_ORIGIN=${sh.has_cap(ui.CAP_PANEL_ORIGIN)}")
+        write_line("CAP_GLASS=${sh.has_cap(ui.CAP_GLASS)}")
+        write_line("CAP_A11Y=${sh.has_cap(ui.CAP_A11Y)}")
+        write_line("CAP_IME=${sh.has_cap(ui.CAP_IME)}")
+        write_line("CAP_ICONS=${sh.has_cap(ui.CAP_ICONS)}")
+
+        // Center horizontally and place slightly above vertical center (Spotlight style)
+        match sh.display_at_pointer() {
+            .Some(dm) => {
+                let vr = dm.visible_rect()
+                let cx = vr.x + (vr.w - panel_w) * 0.5
+                let cy = vr.y + (vr.h - panel_h) * 0.30
+                let ok_pos = sh.set_panel_origin(cx, cy)
+                write_line("CENTER: display=(${vr.x}, ${vr.y}, ${vr.w}, ${vr.h}) target=($cx, $cy) set_panel_origin=$ok_pos")
+                match sh.panel_origin() {
+                    .Some((ox, oy)) => write_line("PANEL_ORIGIN_READBACK=($ox, $oy)")
+                    .None => write_line("PANEL_ORIGIN_READBACK=None")
+                }
+            }
+            .None => write_line("WARN: display_at_pointer() returned None")
+        }
+
+        // Alt+Space: on Windows shell_win.c maps UI_MOD_OPT -> MOD_ALT and key_code -> Win32 VK (VK_SPACE = 0x20)
+        let alt_space_mods = ui.Mods { opt: true }
+        let hk_ok = sh.register_hotkey(1u32, 0x20u32, alt_space_mods)
+        write_line("HOTKEY Alt+Space (id=1, vk=0x20, opt=true): $hk_ok")
+        if hk_ok {
+            defer { let _ = sh.unregister_hotkey(1u32) }
+        } else {
+            // Probe fallback Ctrl+Alt+K (cmd=MOD_CONTROL, opt=MOD_ALT, vk=0x4B)
+            let fb_ok = sh.register_hotkey(2u32, 0x4Bu32, ui.Mods { cmd: true, opt: true })
+            write_line("HOTKEY fallback Ctrl+Alt+K (id=2, vk=0x4B, cmd+opt): $fb_ok")
+            if fb_ok {
+                defer { let _ = sh.unregister_hotkey(2u32) }
+            }
+        }
+
+        let state = State { alt_space_ok: hk_ok }
+        let scene = ui.Scene.new<Msg>(panel_w, panel_h)
+        let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        let evs: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+        let start_ns = std.perf.now_ns()
+        let shot_taken = false
+
+        let kind0 = scene.step_host_with(state, mut sh, draw)
+        let _ = sh.present(mut scene, kind0, false)
+        write_line("FIRST_FRAME_PRESENTED")
+
+        loop {
+            let now_ns = std.perf.now_ns()
+            if smoke_ms > 0u64 {
+                let elapsed_ms = (now_ns - start_ns) / 1_000_000u64
+                if !shot_taken && elapsed_ms >= 500u64 {
+                    let s_ok = sh.screenshot(shot_path)
+                    write_line("SCREENSHOT $shot_path ok=$s_ok")
+                    shot_taken = true
+                }
+                if elapsed_ms >= smoke_ms {
+                    write_line("SMOKE_EXIT elapsed_ms=$elapsed_ms")
+                    break
+                }
+            }
+
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut evs, 0u64, 32u64)
+            let n = sh.poll(16u64, mut into)
+            let dirty = false
+            let should_quit = false
+            for i in 0..n {
+                let ev = evs.get(i)
+                if ev.kind == ui.engine.EV_QUIT {
+                    write_line("EVENT EV_QUIT mods=${ev.mods}")
+                    should_quit = true
+                } else if ev.kind == ui.engine.EV_HOTKEY {
+                    state.hotkey_count += 1u64
+                    state.visible = !state.visible
+                    sh.set_visible(state.visible)
+                    write_line("EVENT EV_HOTKEY id=${ev.a} -> visible=${state.visible}")
+                    dirty = true
+                } else if ev.kind == ui.engine.EV_BLUR {
+                    state.blur_count += 1u64
+                    write_line("EVENT EV_BLUR (count=${state.blur_count})")
+                    if smoke_ms == 0u64 && state.visible {
+                        state.visible = false
+                        sh.set_visible(false)
+                        write_line("  -> hid on blur")
+                    }
+                    dirty = true
+                } else if ev.kind == ui.engine.EV_FOCUS {
+                    state.focus_count += 1u64
+                    write_line("EVENT EV_FOCUS (count=${state.focus_count})")
+                    dirty = true
+                } else if ev.kind == ui.engine.EV_KEY {
+                    write_line("EVENT EV_KEY code=${ev.a} mods=${ev.mods}")
+                    if ev.a == 27 {
+                        state.esc_count += 1u64
+                        state.visible = false
+                        sh.set_visible(false)
+                        write_line("  -> hid on Escape")
+                        dirty = true
+                    } else if (ev.a == 113 || ev.a == 81) && (ev.mods & 1u32) != 0u32 {
+                        write_line("  -> Ctrl+Q quit")
+                        should_quit = true
+                    }
+                }
+            }
+            if should_quit { break }
+            if dirty {
+                scene.invalidate()
+                let k = scene.step_host_with(state, mut sh, draw)
+                let _ = sh.present(mut scene, k, false)
+            }
+        }
+        0u8
+    }
+}

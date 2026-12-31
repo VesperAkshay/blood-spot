@@ -1,0 +1,413 @@
+namespace index
+
+test "root and nested path building" {
+    let root_frn: u64 = 0x0005_0000_0000_0005u64
+    let idx = Index.new('C', root_frn, 8u64, .Map)
+    let users = idx.add_scanned(100u64, root_frn, "Users", true)
+    let me = idx.add_scanned(200u64, 100u64, "akshay", true)
+    let docs = idx.add_scanned(300u64, 200u64, "Documents", true)
+    let file = idx.add_scanned(400u64, 300u64, "notes.txt", false)
+    idx.finalize(false)
+
+    assert idx.build_path_str(ROOT_IDX) == "C:\\"
+    assert idx.build_path_str(users) == "C:\\Users"
+    assert idx.build_path_str(me) == "C:\\Users\\akshay"
+    assert idx.build_path_str(docs) == "C:\\Users\\akshay\\Documents"
+    assert idx.build_path_str(file) == "C:\\Users\\akshay\\Documents\\notes.txt"
+
+    let st = idx.stats()
+    assert st.live_files == 1u64
+    assert st.live_dirs == 4u64
+    assert st.unresolved_parents == 0u64
+    assert st.temp_parent_frns_bytes == 0u64
+    assert st.out_of_order_frns == 0u64
+}
+
+test "out-of-order parent resolution during scan" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('D', root_frn, 4u64, .Map)
+    let child = idx.add_scanned(999u64, 500u64, "main.blood", false)
+    let parent = idx.add_scanned(500u64, root_frn, "src", true)
+    idx.finalize(false)
+
+    assert idx.build_path_str(parent) == "D:\\src"
+    assert idx.build_path_str(child) == "D:\\src\\main.blood"
+    assert idx.unresolved_count == 0u64
+    assert idx.out_of_order_count == 1u64
+}
+
+test "bsearch handles mixed sequence numbers and rejects stale sequence" {
+    let root_frn: u64 = 0x0005_0000_0000_0005u64
+    // Raw 64-bit FRNs are NOT monotonic (seq 1, seq 5, seq 2, seq 9),
+    // while low 48-bit MFT record numbers ARE strictly ascending (10, 20, 30, 40).
+    let f10_s1: u64 = 0x0001_0000_0000_000Au64
+    let f20_s5: u64 = 0x0005_0000_0000_0014u64
+    let f30_s2: u64 = 0x0002_0000_0000_001Eu64
+    let f40_s9: u64 = 0x0009_0000_0000_0028u64
+
+    // Confirm raw FRNs are indeed unsorted while MFT indices are sorted.
+    assert f20_s5 > f30_s2
+    assert frn_mft_index(f10_s1) < frn_mft_index(f20_s5)
+    assert frn_mft_index(f20_s5) < frn_mft_index(f30_s2)
+    assert frn_mft_index(f30_s2) < frn_mft_index(f40_s9)
+
+    let idx = Index.new('C', root_frn, 8u64, .BSearch)
+    let e10 = idx.add_scanned(f10_s1, root_frn, "Users", true)
+    let e20 = idx.add_scanned(f20_s5, f10_s1, "akshay", true)
+    let e30 = idx.add_scanned(f30_s2, f20_s5, "Projects", true)
+    let e40 = idx.add_scanned(f40_s9, f30_s2, "spotlight.blood", false)
+    idx.finalize(true)
+
+    assert idx.out_of_order_count == 0u64
+    assert idx.unresolved_count == 0u64
+    assert idx.frn_map.bytes() == 0u64
+
+    // Exact full-FRN lookups succeed.
+    match idx.lookup_frn(f10_s1) { .Some(v) => assert v == e10, .None => assert false }
+    match idx.lookup_frn(f20_s5) { .Some(v) => assert v == e20, .None => assert false }
+    match idx.lookup_frn(f30_s2) { .Some(v) => assert v == e30, .None => assert false }
+    match idx.lookup_frn(f40_s9) { .Some(v) => assert v == e40, .None => assert false }
+
+    // Same MFT record number (20) with WRONG sequence number (4 instead of 5) MUST NOT match!
+    let f20_wrong_seq: u64 = 0x0004_0000_0000_0014u64
+    assert idx.lookup_frn(f20_wrong_seq) is .None
+
+    // Verify stale parent FRN does NOT accidentally attach to recycled MFT slot.
+    let stale_child = idx.add_scanned(0x0001_0000_0000_0032u64, f20_wrong_seq, "stale.tmp", false)
+    match idx.lookup_frn(0x0001_0000_0000_0032u64) { .Some(v) => assert v == stale_child, .None => assert false }
+
+    assert idx.build_path_str(e40) == "C:\\Users\\akshay\\Projects\\spotlight.blood"
+}
+
+test "unicode filename path building" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 4u64, .BSearch)
+    let dir = idx.add_scanned(10u64, root_frn, "café", true)
+    let file = idx.add_scanned(20u64, 10u64, "日本語_notes.md", false)
+    idx.finalize(false)
+
+    assert idx.build_path_str(dir) == "C:\\café"
+    assert idx.build_path_str(file) == "C:\\café\\日本語_notes.md"
+}
+
+test "orphan parent is marked unresolved and never loops" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 4u64, .BSearch)
+    let orphan = idx.add_scanned(42u64, 999999u64, "lost.bin", false)
+    idx.finalize(false)
+
+    assert idx.unresolved_count == 1u64
+    assert idx.entries[orphan.to_u64()].is_unresolved()
+    assert idx.entries[orphan.to_u64()].is_internal()
+    let out: Vec<u8> = Vec.new<u8>()
+    let ok = idx.build_path(orphan, mut out)
+    assert !ok
+    assert std.text.from_utf8_lossy(out.view_of()) == "?\\lost.bin"
+}
+
+test "ntfs internal entries and their descendants are hidden from search" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 16u64, .BSearch)
+    let rm = idx.add_scanned(10u64, 999999u64, r"$RmMetadata", true)
+    let txf = idx.add_scanned(11u64, 10u64, r"$TxfLog", true)
+    let extend = idx.add_scanned(12u64, root_frn, r"$Extend", true)
+    let jrnl = idx.add_scanned(13u64, 12u64, r"$UsnJrnl", false)
+    let recycle = idx.add_scanned(14u64, root_frn, r"$Recycle.Bin", true)
+    let recycled = idx.add_scanned(15u64, 14u64, "secret_notes.txt", false)
+    let normal_dir = idx.add_scanned(20u64, root_frn, "Users", true)
+    let normal_file = idx.add_scanned(21u64, 20u64, "my_notes.txt", false)
+    let dollar_user = idx.add_scanned(22u64, 20u64, r"price$notes.txt", false)
+    idx.finalize(false)
+
+    assert idx.entries[rm.to_u64()].is_internal()
+    assert idx.entries[txf.to_u64()].is_internal()
+    assert idx.entries[extend.to_u64()].is_internal()
+    assert idx.entries[jrnl.to_u64()].is_internal()
+    assert idx.entries[recycle.to_u64()].is_internal()
+    assert idx.entries[recycled.to_u64()].is_internal()
+    assert !idx.entries[normal_dir.to_u64()].is_internal()
+    assert !idx.entries[normal_file.to_u64()].is_internal()
+    assert !idx.entries[dollar_user.to_u64()].is_internal()
+
+    let (hits, total) = idx.search_top20("notes")
+    assert total == 2u64
+    assert hits.len() == 2u64
+    assert hits[0].entry_idx == normal_file || hits[1].entry_idx == normal_file
+    assert hits[0].entry_idx == dollar_user || hits[1].entry_idx == dollar_user
+}
+
+test "case-insensitive search ranks exact > prefix > boundary > substring and caps at 20" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 40u64, .BSearch)
+    let docs = idx.add_scanned(10u64, root_frn, "Docs", true)
+    let sub = idx.add_scanned(11u64, 10u64, "myreadme_file.txt", false)
+    let bnd = idx.add_scanned(12u64, 10u64, "app-README.md", false)
+    let pfx = idx.add_scanned(13u64, 10u64, "README_final.txt", false)
+    let exact = idx.add_scanned(14u64, 10u64, "ReadMe", false)
+    let i: u64 = 0u64
+    while i < 25u64 {
+        let _ = idx.add_scanned(100u64 + i, 10u64, "extra_readme_${i}.txt", false)
+        i += 1u64
+    }
+    idx.finalize(true)
+
+    let (hits, total) = idx.search_top20("rEaDmE")
+    assert total == 29u64
+    assert hits.len() == 20u64
+    assert hits[0].entry_idx == exact
+    assert hits[1].entry_idx == pfx
+    assert hits[2].entry_idx == bnd
+    // sub should rank below boundary match
+    assert hits[0].score > hits[1].score
+    assert hits[1].score > hits[2].score
+
+    // 1-char and 2-char mixed-case searches exercise both fast paths.
+    let (h1, t1) = idx.search_top20("M")
+    assert t1 == 29u64 && h1.len() == 20u64
+    let (h2, t2) = idx.search_top20("Ad")
+    assert t2 == 29u64 && h2.len() == 20u64
+    let _ = docs
+    let _ = sub
+}
+
+test "ranking favors exact name, stem app match, user folders over caches" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 16u64, .BSearch)
+    let _ = idx.add_scanned(10u64, root_frn, "Windows", true)
+    let _ = idx.add_scanned(11u64, 10u64, "notes.txt", false)
+    let _ = idx.add_scanned(12u64, 10u64, "notes.exe", false)
+    let _ = idx.add_scanned(13u64, 10u64, "notes_backup.txt", false)
+    let _ = idx.add_scanned(14u64, 10u64, "my_notes.txt", false)
+    let _ = idx.add_scanned(15u64, 10u64, "notes", false)
+    idx.finalize(false)
+
+    let (hits, total) = idx.search_top20("notes")
+    assert total == 5u64
+    // Order: app stem "notes.exe" > exact file "notes" > stem file "notes.txt" > prefix "notes_backup.txt" > boundary "my_notes.txt"
+    assert idx.build_path_str(hits[0].entry_idx) == r"C:\Windows\notes.exe"
+    assert idx.build_path_str(hits[1].entry_idx) == r"C:\Windows\notes"
+    assert idx.build_path_str(hits[2].entry_idx) == r"C:\Windows\notes.txt"
+    assert idx.build_path_str(hits[3].entry_idx) == r"C:\Windows\notes_backup.txt"
+    assert idx.build_path_str(hits[4].entry_idx) == r"C:\Windows\my_notes.txt"
+
+    assert path_context_score(r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\App.lnk") > 0
+    assert path_context_score(r"C:\Users\me\Desktop\report.pdf") > 0
+    assert path_context_score(r"C:\Users\me\AppData\Local\pip\cache\http\6\5\0\a") < 0
+    assert path_context_score(r"C:\Windows\WinSxS\amd64_foo\bar.dll") < 0
+}
+
+test "real-world ranking: explorer, notepad, chrome, settings, resume, and junk pre-filtering" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 64u64, .BSearch)
+
+    // Core Windows / WinSxS tree
+    let _ = idx.add_scanned(10u64, root_frn, "Windows", true)
+    let _ = idx.add_scanned(11u64, 10u64, "WinSxS", true)
+    let _ = idx.add_scanned(12u64, 11u64, "amd64_microsoft-windows-explorer_abc", true)
+    let _ = idx.add_scanned(13u64, 12u64, "explorer.exe", false)
+    let _ = idx.add_scanned(14u64, 12u64, "r", true)
+    let _ = idx.add_scanned(15u64, 14u64, "explorer.exe", false)
+    let _ = idx.add_scanned(16u64, 11u64, "amd64_microsoft-windows-notepad_def", true)
+    let _ = idx.add_scanned(17u64, 16u64, "notepad.exe", false)
+    let _ = idx.add_scanned(18u64, 11u64, "wow64_microsoft-windows-notepad_ghi", true)
+    let _ = idx.add_scanned(19u64, 18u64, "notepad.exe", false)
+    let _ = idx.add_scanned(20u64, 10u64, "System32", true)
+    let _ = idx.add_scanned(21u64, 20u64, "notepad.exe", false)
+
+    // Program Files / Chrome + Playwright junk
+    let _ = idx.add_scanned(30u64, root_frn, "Program Files", true)
+    let _ = idx.add_scanned(31u64, 30u64, "Google", true)
+    let _ = idx.add_scanned(32u64, 31u64, "Chrome", true)
+    let _ = idx.add_scanned(33u64, 32u64, "Application", true)
+    let _ = idx.add_scanned(34u64, 33u64, "chrome.exe", false)
+
+    // User profile: Downloads, Temp, Documents, AppData, pip cache, playwright
+    let _ = idx.add_scanned(40u64, root_frn, "Users", true)
+    let _ = idx.add_scanned(41u64, 40u64, "me", true)
+    let _ = idx.add_scanned(42u64, 41u64, "Downloads", true)
+    let _ = idx.add_scanned(43u64, 42u64, "Resume.pdf", false)
+    let _ = idx.add_scanned(44u64, 42u64, "Temp", true)
+    let _ = idx.add_scanned(45u64, 44u64, "Resume.pdf", false)
+    let _ = idx.add_scanned(46u64, 41u64, "Documents", true)
+    let _ = idx.add_scanned(47u64, 46u64, "Settings", true)
+    let _ = idx.add_scanned(48u64, 41u64, "AppData", true)
+    let _ = idx.add_scanned(49u64, 48u64, "Local", true)
+    let _ = idx.add_scanned(50u64, 49u64, "Packages", true)
+    let _ = idx.add_scanned(51u64, 50u64, "AppPkg", true)
+    let _ = idx.add_scanned(52u64, 51u64, "Settings", true)
+    let _ = idx.add_scanned(53u64, 49u64, "Microsoft", true)
+    let _ = idx.add_scanned(54u64, 53u64, "Windows", true)
+    let _ = idx.add_scanned(55u64, 54u64, "Explorer", true)
+    let _ = idx.add_scanned(56u64, 49u64, "ms-playwright", true)
+    let _ = idx.add_scanned(57u64, 56u64, "chrome.exe", false)
+    let _ = idx.add_scanned(58u64, 49u64, "pip", true)
+    let _ = idx.add_scanned(59u64, 58u64, "cache", true)
+    let _ = idx.add_scanned(60u64, 59u64, "a", true)
+    let _ = idx.add_scanned(61u64, 48u64, "Roaming", true)
+    let _ = idx.add_scanned(62u64, 61u64, "Microsoft", true)
+    let _ = idx.add_scanned(63u64, 62u64, "Windows", true)
+    let _ = idx.add_scanned(64u64, 63u64, "Start Menu", true)
+    let _ = idx.add_scanned(65u64, 64u64, "Programs", true)
+    let _ = idx.add_scanned(66u64, 65u64, "AppLauncher.lnk", false)
+    let _ = idx.add_scanned(67u64, 49u64, "Temp", true)
+    let _ = idx.add_scanned(68u64, 67u64, "a", false)
+
+    // $Recycle.Bin entry must stay hidden
+    let _ = idx.add_scanned(70u64, root_frn, r"$Recycle.Bin", true)
+    let _ = idx.add_scanned(71u64, 70u64, "explorer.exe", false)
+
+    idx.finalize(false)
+
+    // 1) explorer: WinSxS amd64 explorer.exe beats plain Explorer folder & \r\ backup; $Recycle.Bin hidden!
+    // (4 matches: amd64_...explorer_abc dir, amd64 explorer.exe, r\explorer.exe, Explorer dir)
+    let (he, te) = idx.search("explorer", 10u64)
+    assert te == 4u64
+    assert idx.build_path_str(he[0].entry_idx) == r"C:\Windows\WinSxS\amd64_microsoft-windows-explorer_abc\explorer.exe"
+    assert idx.build_path_str(he[1].entry_idx) == r"C:\Users\me\AppData\Local\Microsoft\Windows\Explorer"
+
+    // 2) notepad: System32 notepad.exe beats WinSxS alias and junk!
+    let (hn, _) = idx.search("notepad", 10u64)
+    assert idx.build_path_str(hn[0].entry_idx) == r"C:\Windows\System32\notepad.exe"
+
+    // 3) chrome: Program Files chrome.exe beats Chrome dir & playwright chrome.exe (and stays TIER_PROG, never TIER_LOW)!
+    let (hc, tc) = idx.search("chrome", 10u64)
+    assert tc == 3u64
+    assert idx.build_path_str(hc[0].entry_idx) == r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    assert idx.entries[hc[0].entry_idx.to_u64()].tier() == TIER_PROG
+
+    // 4) settings: Documents\Settings beats AppData\Local\Packages\...\Settings!
+    let (hs, ts) = idx.search("settings", 10u64)
+    assert ts == 2u64
+    assert idx.build_path_str(hs[0].entry_idx) == r"C:\Users\me\Documents\Settings"
+
+    // 5) resume: Downloads\Resume.pdf beats Downloads\Temp\Resume.pdf!
+    let (hr, tr) = idx.search("resume", 10u64)
+    assert tr == 2u64
+    assert idx.build_path_str(hr[0].entry_idx) == r"C:\Users\me\Downloads\Resume.pdf"
+
+    // 6) "a": Start Menu shortcut beats pip\cache and Temp BEFORE picking top-1!
+    let (ha, _) = idx.search("a", 1u64)
+    assert idx.build_path_str(ha[0].entry_idx) == r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\AppLauncher.lnk"
+}
+
+test "own user profile beats other users and ServiceProfiles" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 64u64, .BSearch)
+    idx.set_current_user("2k22c")
+
+    let _ = idx.add_scanned(10u64, root_frn, "Users", true)
+    let _ = idx.add_scanned(11u64, 10u64, "proof", true)
+    let _ = idx.add_scanned(12u64, 11u64, "AppData", true)
+    let _ = idx.add_scanned(13u64, 12u64, "Local", true)
+    let _ = idx.add_scanned(14u64, 13u64, "Microsoft", true)
+    let _ = idx.add_scanned(15u64, 14u64, "WindowsApps", true)
+    let i_proof_np = idx.add_scanned(16u64, 15u64, "notepad.exe", false)
+
+    let _ = idx.add_scanned(20u64, 10u64, "2k22c", true)
+    let _ = idx.add_scanned(21u64, 20u64, "AppData", true)
+    let _ = idx.add_scanned(22u64, 21u64, "Local", true)
+    let _ = idx.add_scanned(23u64, 22u64, "Microsoft", true)
+    let _ = idx.add_scanned(24u64, 23u64, "WindowsApps", true)
+    let i_me_np = idx.add_scanned(25u64, 24u64, "notepad.exe", false)
+
+    let _ = idx.add_scanned(30u64, 10u64, "CodexSandboxOffline", true)
+    let _ = idx.add_scanned(31u64, 30u64, "Start Menu", true)
+    let _ = idx.add_scanned(32u64, 31u64, "Programs", true)
+    let i_codex_ex = idx.add_scanned(33u64, 32u64, "File Explorer.lnk", false)
+
+    let _ = idx.add_scanned(35u64, 20u64, "Start Menu", true)
+    let _ = idx.add_scanned(36u64, 35u64, "Programs", true)
+    let i_me_ex = idx.add_scanned(37u64, 36u64, "File Explorer.lnk", false)
+
+    // C:\Users\Public is a shared Windows folder — must stay visible by default!
+    let _ = idx.add_scanned(40u64, 10u64, "Public", true)
+    let _ = idx.add_scanned(41u64, 40u64, "Documents", true)
+    let i_pub_doc = idx.add_scanned(42u64, 41u64, "SharedNotes.pdf", false)
+
+    idx.finalize(false)
+
+    // Default: other users' profiles (proof, CodexSandboxOffline) are HIDDEN in the indexer!
+    assert !idx.entries[i_me_np.to_u64()].is_other_user()
+    assert idx.entries[i_proof_np.to_u64()].is_other_user()
+    let (hn_def, tn_def) = idx.search("notepad", 5u64)
+    assert tn_def == 1u64
+    assert idx.build_path_str(hn_def[0].entry_idx) == r"C:\Users\2k22c\AppData\Local\Microsoft\WindowsApps\notepad.exe"
+
+    assert !idx.entries[i_me_ex.to_u64()].is_other_user()
+    assert idx.entries[i_codex_ex.to_u64()].is_other_user()
+    let (he_def, te_def) = idx.search("explorer", 5u64)
+    assert te_def == 1u64
+    assert idx.build_path_str(he_def[0].entry_idx) == r"C:\Users\2k22c\Start Menu\Programs\File Explorer.lnk"
+
+    // Shared C:\Users\Public stays visible by default (never flagged FLAG_OTHER_USER)!
+    assert !idx.entries[i_pub_doc.to_u64()].is_other_user()
+    let (hp_def, tp_def) = idx.search("SharedNotes", 5u64)
+    assert tp_def == 1u64
+    assert idx.build_path_str(hp_def[0].entry_idx) == r"C:\Users\Public\Documents\SharedNotes.pdf"
+
+    // Opt-in (show_other_users = true): other users appear, ranked BELOW the current user!
+    idx.set_show_other_users(true)
+    let (hn_all, tn_all) = idx.search("notepad", 5u64)
+    assert tn_all == 2u64
+    assert idx.build_path_str(hn_all[0].entry_idx) == r"C:\Users\2k22c\AppData\Local\Microsoft\WindowsApps\notepad.exe"
+    assert idx.build_path_str(hn_all[1].entry_idx) == r"C:\Users\proof\AppData\Local\Microsoft\WindowsApps\notepad.exe"
+
+    let (he_all, te_all) = idx.search("explorer", 5u64)
+    assert te_all == 2u64
+    assert idx.build_path_str(he_all[0].entry_idx) == r"C:\Users\2k22c\Start Menu\Programs\File Explorer.lnk"
+    assert idx.build_path_str(he_all[1].entry_idx) == r"C:\Users\CodexSandboxOffline\Start Menu\Programs\File Explorer.lnk"
+}
+
+test "FrnMap handles heavy create-delete tombstone churn without hanging or growing" {
+    let m = FrnMap.new(64u64)
+    let i: u64 = 1u64
+    // Before the fix, the 65th distinct insert/delete spun forever in `while true`!
+    while i <= 500u64 {
+        let frn = 0x0001_0000_0000_0000u64 + i
+        m.insert(frn, i.to_u32())
+        assert m.lookup(frn) is .Some(_)
+        assert m.remove(frn) is .Some(_)
+        assert m.lookup(frn) is .None
+        i += 1u64
+    }
+    assert m.len() == 0u64
+    // In-place rehash must keep table compact (still 64 slots!).
+    assert m.slot_count() == 64u64
+}
+
+test "cycle in parent pointers terminates safely" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 4u64, .Map)
+    let a = idx.add_scanned(10u64, 20u64, "a", true)
+    let b = idx.add_scanned(20u64, 10u64, "b", true)
+    idx.finalize(false)
+
+    let out: Vec<u8> = Vec.new<u8>()
+    let ok = idx.build_path(a, mut out)
+    assert !ok
+    assert out.len() > 0u64
+    let _ = b
+}
+
+test "frn map grows and preserves lookups and removals" {
+    let m = FrnMap.new(64u64)
+    let i: u64 = 1u64
+    while i <= 500u64 {
+        m.insert(i * 0x10001u64 + 7u64, i.to_u32())
+        i += 1u64
+    }
+    assert m.len() == 500u64
+    let j: u64 = 1u64
+    while j <= 500u64 {
+        let key = j * 0x10001u64 + 7u64
+        match m.lookup(key) {
+            .Some(v) => assert v == j.to_u32()
+            .None => assert false
+        }
+        j += 1u64
+    }
+    let rm = m.remove(10u64 * 0x10001u64 + 7u64)
+    assert rm is .Some(10u32)
+    assert m.lookup(10u64 * 0x10001u64 + 7u64) is .None
+    assert m.len() == 499u64
+}

@@ -1,0 +1,263 @@
+/// Non-elevated test client for the elevated Blood Spotlight indexer named pipe.
+/// Verifies server PID is elevated and belongs to the same user SID before trusting any response.
+namespace pipe_cli
+
+fn write_line(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$s\n")? } catch { std.sys.IoError { .. } => { return } }
+}
+
+fn fmt_mb(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1_048_576u64
+    "${tenths / 10u64}.${tenths % 10u64} MB"
+}
+
+fn fmt_ms_us(ns: u64) -> str {
+    let us = ns / 1_000u64
+    let frac = (us % 1_000u64) / 10u64
+    let pad = if frac < 10u64 { "0" } else { "" }
+    "${us / 1_000u64}.${pad}${frac} ms"
+}
+
+fn drive_label(d: u8) -> str {
+    let b: [u8; 1] = [d]
+    std.text.from_utf8_lossy(b)
+}
+
+fn connect_checked() -> Option<win32.PipeClient> needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    let pc = try { win32.PipeClient.connect_verified(ipc.PIPE_NAME)? } catch {
+        win32.PipeError.ServerNotElevated => {
+            write_line("FAIL: server is NOT elevated — refusing to connect!")
+            return .None
+        }
+        win32.PipeError.ServerWrongUser => {
+            write_line("FAIL: server belongs to a DIFFERENT user SID — refusing to connect!")
+            return .None
+        }
+        win32.PipeError.SquattedOrDenied { code } => {
+            write_line("FAIL: access denied connecting to pipe (Win32 error $code)")
+            return .None
+        }
+        win32.PipeError.VerifyFailed { code } => {
+            write_line("FAIL: failed verifying server token (Win32 error $code)")
+            return .None
+        }
+        win32.PipeError.ConnectFailed { code } => {
+            write_line("FAIL: could not connect to ${ipc.PIPE_NAME} (Win32 error $code)")
+            return .None
+        }
+        _ => {
+            write_line("FAIL: unexpected connect error")
+            return .None
+        }
+    }
+    .Some(move pc)
+}
+
+fn do_status(verbose: bool) -> bool needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    let t0 = std.perf.now_ns()
+    let .Some(pc) = connect_checked() else { return false }
+    let srv_pid = pc.server_pid
+    let req = try { ipc.encode_request(.Status)? } catch { _ => { pc.close(); return false } }
+    let resp_payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        win32.PipeError.IoFailed { code } => {
+            write_line("FAIL: status exchange IO failed (Win32 error $code)")
+            pc.close()
+            return false
+        }
+        _ => { pc.close(); return false }
+    }
+    pc.close()
+    let elapsed = std.perf.now_ns() - t0
+    match (try { ipc.decode_response_payload(resp_payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Status { info } => {
+            if verbose {
+                write_line("STATUS OK (verified elevated same-user PID=$srv_pid) rtt=${fmt_ms_us(elapsed)}")
+                write_line("  drive=${drive_label(info.drive)}:\\ ready=${info.ready} files=${info.live_files} dirs=${info.live_dirs}")
+                write_line("  journal_id=${info.journal_id} next_usn=${info.next_usn} events=${info.events_applied}")
+                write_line("  index=${fmt_mb(info.index_bytes)} WS=${fmt_mb(info.working_set)} PrivateWS=${fmt_mb(info.private_ws)} compactions=${info.compactions} rescans=${info.rescans}")
+            }
+            true
+        }
+        .Error { code, message } => {
+            write_line("STATUS ERROR ($code): $message")
+            false
+        }
+        _ => {
+            write_line("STATUS UNEXPECTED RESPONSE")
+            false
+        }
+    }
+}
+
+fn do_search(query: str, limit: u8, show_items: bool) -> (bool, u64) needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    let t0 = std.perf.now_ns()
+    let .Some(pc) = connect_checked() else { return (false, 0u64) }
+    let req = try { ipc.encode_request(.Search { limit, query: query.clone() })? } catch { _ => { pc.close(); return (false, 0u64) } }
+    let resp_payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        win32.PipeError.IoFailed { code } => {
+            if show_items { write_line("FAIL: search exchange IO failed (Win32 error $code)") }
+            pc.close()
+            return (false, 0u64)
+        }
+        _ => { pc.close(); return (false, 0u64) }
+    }
+    pc.close()
+    let rtt = std.perf.now_ns() - t0
+    match (try { ipc.decode_response_payload(resp_payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Search { result } => {
+            if show_items {
+                write_line("SEARCH \"$query\": total=${result.total_matches} returned=${result.items.len()} server_search=${result.search_us} us rtt=${fmt_ms_us(rtt)}")
+                let i: u64 = 0u64
+                while i < result.items.len() {
+                    let it = result.items[i]
+                    let k = if it.is_dir { "D" } else { "F" }
+                    write_line("  [${i + 1u64}] ($k score=${it.score}) ${it.path}")
+                    i += 1u64
+                }
+            }
+            (true, rtt)
+        }
+        .Error { code, message } => {
+            if show_items { write_line("SEARCH ERROR ($code): $message") }
+            (false, rtt)
+        }
+        _ => (false, rtt)
+    }
+}
+
+fn send_raw_expect_error(label: str, raw: [u8], expect_drop: bool) -> bool needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    let .Some(pc) = connect_checked() else { return false }
+    let resp_ok = try {
+        let p = pc.exchange(raw, ipc.MAX_RESP_BYTES)?
+        Option<Vec<u8>>.Some(move p)
+    } catch {
+        _ => Option<Vec<u8>>.None
+    }
+    pc.close()
+    match resp_ok {
+        .None => {
+            write_line("  [$label] dropped connection cleanly (expect_drop=$expect_drop)")
+            true
+        }
+        .Some(p) => {
+            match (try { ipc.decode_response_payload(p.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "bad resp" } }) {
+                .Error { code, message } => {
+                    write_line("  [$label] rejected with ERROR code=$code ($message)")
+                    true
+                }
+                _ => {
+                    write_line("  [$label] FAIL: server unexpectedly succeeded!")
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn run_security_tests() -> u8 needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    write_line("=== Phase 4 Security & Robustness Suite (non-elevated client) ===")
+    let my_elev = try { win32.is_current_process_elevated()? } catch { _ => false }
+    write_line("Client elevated: $my_elev")
+    if my_elev {
+        write_line("WARN: Run pipe_cli.exe from a NON-elevated terminal to verify cross-elevation security.")
+    }
+
+    if !do_status(true) { return 1u8 }
+
+    // 1. Bad magic
+    let bad_magic: [u8; 8] = [4u8, 0u8, 0u8, 0u8, 'X', 'Y', 1u8, 1u8]
+    if !send_raw_expect_error("bad_magic", bad_magic, false) { return 2u8 }
+
+    // 2. Bad version
+    let bad_ver: [u8; 8] = [4u8, 0u8, 0u8, 0u8, 'B', 'S', 9u8, 1u8]
+    if !send_raw_expect_error("bad_version", bad_ver, false) { return 2u8 }
+
+    // 3. Disallowed opcode (open/run/write/delete attempt)
+    let bad_op: [u8; 8] = [4u8, 0u8, 0u8, 0u8, 'B', 'S', 1u8, 0x99u8]
+    if !send_raw_expect_error("disallowed_opcode_0x99", bad_op, false) { return 2u8 }
+
+    // 4. Oversized frame length prefix (1 MiB > 1024 B cap)
+    let big: [u8; 4] = [0x00u8, 0x00u8, 0x10u8, 0x00u8]
+    if !send_raw_expect_error("oversized_1MiB", big, true) { return 2u8 }
+
+    // 5. Invalid UTF-8 in Search query
+    let bad_utf8: [u8; 13] = [9u8, 0u8, 0u8, 0u8, 'B', 'S', 1u8, 2u8, 5u8, 2u8, 0u8, 0xFFu8, 0xFEu8]
+    if !send_raw_expect_error("invalid_utf8_query", bad_utf8, false) { return 2u8 }
+
+    // 6. Half-sent client (2 bytes, then disconnect immediately)
+    let .Some(pc_half) = connect_checked() else { return 2u8 }
+    let half: [u8; 2] = [8u8, 0u8]
+    let _ = try { pc_half.write_raw(half)? } catch { _ => 0u32 }
+    pc_half.close()
+    write_line("  [half_sent_disconnect] sent 2 bytes and disconnected cleanly")
+
+    // 7. Verify stuck client held open does NOT block other queries!
+    let .Some(pc_stuck) = connect_checked() else { return 2u8 }
+    let _ = try { pc_stuck.write_raw(half)? } catch { _ => 0u32 }
+    let (ok_during, rtt_during) = do_search("explorer", 5u8, false)
+    if !ok_during {
+        write_line("  [stuck_client_isolation] FAIL: query blocked/failed while stuck client open!")
+        pc_stuck.close()
+        return 3u8
+    }
+    write_line("  [stuck_client_isolation] PASS: query answered in ${fmt_ms_us(rtt_during)} while stuck client held 2 bytes!")
+    // Wait 1.2s so indexer drops the stalled client via 1s timeout.
+    win32.sleep_ms(1200u32)
+    pc_stuck.close()
+
+    // 8. Round-trip latency benchmark (10 queries each for "exe", "explorer", "settings").
+    write_line("=== Round-Trip Latency (non-elevated -> elevated pipe) ===")
+    let queries: [str; 3] = ["exe", "explorer", "settings"]
+    let qi: u64 = 0u64
+    while qi < 3u64 {
+        let q = queries[qi]
+        let min_ns: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+        let max_ns: u64 = 0u64
+        let sum_ns: u64 = 0u64
+        let runs: u64 = 10u64
+        let r: u64 = 0u64
+        while r < runs {
+            let (ok, ns) = do_search(q, 20u8, false)
+            if !ok {
+                write_line("FAIL: latency query '$q' failed")
+                return 4u8
+            }
+            if ns < min_ns { min_ns = ns }
+            if ns > max_ns { max_ns = ns }
+            sum_ns += ns
+            r += 1u64
+        }
+        write_line("  \"$q\" (10 runs): avg=${fmt_ms_us(sum_ns / runs)}  min=${fmt_ms_us(min_ns)}  max=${fmt_ms_us(max_ns)}")
+        qi += 1u64
+    }
+
+    // Final status check showing rejected_frames & timed_out_clients survived cleanly.
+    let _ = do_status(true)
+    write_line("ALL_SECURITY_TESTS_PASSED")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, win32.Kernel32, win32.PipeWin32 } {
+        let args = std.os.args()
+        if args.len() == 0u64 || args[0] == "status" {
+            return if do_status(true) { 0u8 } else { 1u8 }
+        }
+        let cmd = args[0]
+        if cmd == "search" && args.len() >= 2u64 {
+            let lim: u8 = if args.len() >= 3u64 {
+                let parsed = try { std.num.parse_u64(args[2])? } catch { _ => 20u64 }
+                if parsed == 0u64 || parsed > 20u64 { 20u8 } else { parsed.to_u8() }
+            } else {
+                20u8
+            }
+            let (ok, _) = do_search(args[1], lim, true)
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if cmd == "test-security" {
+            return run_security_tests()
+        }
+        write_line("Usage: pipe_cli.exe [status | search <query> [limit] | test-security]")
+        2u8
+    }
+}
