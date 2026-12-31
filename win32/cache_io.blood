@@ -1,0 +1,104 @@
+/// Streaming Win32 file I/O for atomic index cache save/load (zero double-RAM spikes).
+namespace win32
+
+pub const CREATE_ALWAYS: u32 = 2u32
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080u32
+pub const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001u32
+pub const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008u32
+
+@target(os: "windows")
+pub shareable extern service CacheFsWin32 {
+    fn create_directory_w(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW"
+    fn move_file_ex_w(@ptr existing: [u16], @ptr new_name: [u16], flags: u32) -> i32 = "MoveFileExW"
+}
+
+pub struct WinFile {
+    priv raw: u64
+}
+
+pub fn ensure_dir_w(path: str) needs { CacheFsWin32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return }
+    let w = utf8_to_wide_nul(path)
+    let _ = CacheFsWin32.create_directory_w(w.view_of(), 0u64)
+}
+
+pub fn WinFile.open_read(path: str) -> Option<WinFile> needs { Kernel32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return .None }
+    let w = utf8_to_wide_nul(path)
+    let h = Kernel32.create_file_w(
+        w.view_of(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        0u64,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        0u64,
+    )
+    if h == INVALID_HANDLE_VALUE || h == 0u64 { return .None }
+    .Some(WinFile { raw: h })
+}
+
+pub fn WinFile.open_write(path: str) -> Option<WinFile> needs { Kernel32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return .None }
+    let w = utf8_to_wide_nul(path)
+    let h = Kernel32.create_file_w(
+        w.view_of(),
+        GENERIC_WRITE,
+        0u32,
+        0u64,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        0u64,
+    )
+    if h == INVALID_HANDLE_VALUE || h == 0u64 { return .None }
+    .Some(WinFile { raw: h })
+}
+
+pub fn WinFile.close(move f: WinFile) needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return }
+    if f.raw != 0u64 && f.raw != INVALID_HANDLE_VALUE {
+        let _ = Kernel32.close_handle(f.raw)
+    }
+}
+
+/// Reads exactly `buf.len()` bytes (returns false on EOF/error).
+pub fn WinFile.read_exact(f: WinFile, mut buf: [u8]) -> bool needs { Kernel32, PipeWin32 } {
+    f.read_exact_range(mut buf, 0u64, buf.len())
+}
+
+/// Reads exactly `want_len` bytes into `buf[off..off+want_len]` (returns false on EOF/error).
+pub fn WinFile.read_exact_range(f: WinFile, mut buf: [u8], off: u64, want_len: u64) -> bool needs { Kernel32, PipeWin32 } {
+    let total: u64 = 0u64
+    while total < want_len {
+        let chunk = want_len - total
+        let got: u32 = 0u32
+        let dst = off + total
+        let end = off + want_len
+        let ok = PipeWin32.read_file(f.raw, mut buf[dst..end], chunk.to_u32(), mut got, 0u64)
+        if ok == 0 || got == 0u32 { return false }
+        total += got.to_u64()
+    }
+    true
+}
+
+/// Writes all bytes in `buf` (returns false on error).
+pub fn WinFile.write_all(f: WinFile, buf: [u8]) -> bool needs { Kernel32, PipeWin32 } {
+    let total: u64 = 0u64
+    let want = buf.len()
+    while total < want {
+        let chunk = want - total
+        let wrote: u32 = 0u32
+        let ok = PipeWin32.write_file(f.raw, buf[total..want], chunk.to_u32(), mut wrote, 0u64)
+        if ok == 0 || wrote == 0u32 { return false }
+        total += wrote.to_u64()
+    }
+    true
+}
+
+/// Atomically replaces `dst` with `src` using `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
+pub fn move_file_replace(src: str, dst: str) -> bool needs { CacheFsWin32 } {
+    if std.os.target_os() != 2u8 { return false }
+    let ws = utf8_to_wide_nul(src)
+    let wd = utf8_to_wide_nul(dst)
+    CacheFsWin32.move_file_ex_w(ws.view_of(), wd.view_of(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0
+}

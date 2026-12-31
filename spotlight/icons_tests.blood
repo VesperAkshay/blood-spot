@@ -1,0 +1,40 @@
+namespace spotlight
+
+test "IconCache caps strictly at MAX_ICON_SLOTS (60) and evicts LRU" {
+    let c = IconCache.new()
+    let i: u64 = 1u64
+    while i <= MAX_ICON_SLOTS {
+        let slot = c.insert("k_$i", false)
+        assert slot == i.to_u32()
+        i += 1u64
+    }
+    assert c.evictions == 0u64
+
+    // Touch k_1 so k_2 becomes the least-recently-used entry.
+    assert c.lookup("k_1") is .Some(1u32)
+
+    // Inserting k_61 must evict k_2 and reuse slot 2!
+    let reused = c.insert("k_61", false)
+    assert reused == 2u32
+    assert c.evictions == 1u64
+    assert c.lookup("k_2") is .None
+    assert c.lookup("k_1") is .Some(1u32)
+    assert c.lookup("k_61") is .Some(2u32)
+
+    // Key specs: apps unique by path, generic files shared by extension, folders shared by __dir__.
+    let s_exe = icon_spec_for_row(r"C:\Windows\explorer.exe", false, false, r"C:\Users\u\AppData\Local")
+    assert s_exe.key == r"app:c:\windows\explorer.exe"
+    assert !s_exe.use_attrs
+
+    let s_pdf = icon_spec_for_row(r"C:\Docs\a.pdf", false, false, r"C:\Users\u\AppData\Local")
+    assert s_pdf.key == "ext:.pdf"
+    assert s_pdf.use_attrs
+
+    let s_dir = icon_spec_for_row(r"C:\Docs", true, false, r"C:\Users\u\AppData\Local")
+    assert s_dir.key == "__dir__"
+    assert s_dir.is_dir
+
+    let s_wt = icon_spec_for_row("wt.exe", false, true, r"C:\Users\u\AppData\Local")
+    assert s_wt.key == "builtin:wt"
+    assert s_wt.shell_path == r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\wt.exe"
+}

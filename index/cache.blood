@@ -1,0 +1,390 @@
+/// Verified binary cache format for fast indexer restarts (pure Blood, zero FFI).
+///
+/// File layout (all little-endian):
+///   [0..8]   Magic: "BSIDX001"
+///   [8..12]  Format version: u32 (`CACHE_VERSION = 1`)
+///   [12]     Drive letter: u8 (uppercase ASCII)
+///   [13]     Lookup mode: u8 (1 = BSearch)
+///   [14..16] Reserved flags: u16 (0)
+///   [16..20] Volume serial number: u32
+///   [20..24] User name byte length: u32
+///   [24..32] Root FRN: u64
+///   [32..40] USN Journal ID: u64
+///   [40..48] Saved USN cursor: i64
+///   [48..56] Entry count (`n`): u64
+///   [56..64] Names byte length (`names_len`): u64
+///   [64..72] Live file count: u64
+///   [72..80] Live dir count: u64
+///   [80..88] Unresolved count: u64
+///   [88..96] Internal count: u64
+///   [96..104] Payload + user-name + header-prefix 64-bit checksum
+///   [104..104+user_len] UTF-8 profile user name
+///   Entries: `n * 12` bytes (`parent_idx: u32, name_off: u32, name_len: u16, flags: u16`)
+///   FRNs:    `n * 8` bytes (`u64`)
+///   Names:   `names_len` bytes
+///
+/// Never trust a stale or corrupt cache: callers MUST verify header metadata AND full payload
+/// checksum AND `validate_loaded_index()`, falling back to a full NTFS scan on any error.
+namespace index
+
+pub const CACHE_MAGIC_LEN: u64 = 8u64
+pub const CACHE_VERSION: u32 = 1u32
+pub const CACHE_MODE_BSEARCH: u8 = 1u8
+pub const CACHE_HEADER_BYTES: u64 = 104u64
+pub const MAX_CACHE_USER_BYTES: u32 = 256u32
+pub const MAX_CACHE_ENTRIES: u64 = 50_000_000u64
+pub const MAX_CACHE_NAMES_BYTES: u64 = 2_147_483_648u64
+
+pub struct CacheHeader {
+    pub version: u32
+    pub drive: u8
+    pub mode: u8
+    pub volume_serial: u32
+    pub root_frn: u64
+    pub journal_id: u64
+    pub saved_usn: i64
+    pub entry_count: u64
+    pub names_len: u64
+    pub file_count: u64
+    pub dir_count: u64
+    pub unresolved_count: u64
+    pub internal_count: u64
+    pub checksum: u64
+    pub user_len: u32
+}
+
+pub enum CacheReject {
+    BadMagic
+    BadVersion
+    BadDrive
+    BadMode
+    BadVolumeSerial
+    BadRootFrn
+    BadUser
+    BadJournalId
+    UsnWrapped
+    UsnAhead
+    BadCounts
+    BadChecksum
+    Truncated
+    BadEntry
+    NotAscending
+}
+
+pub fn CacheReject.reason(r: CacheReject) -> str {
+    match r {
+        .BadMagic => "bad magic"
+        .BadVersion => "version mismatch"
+        .BadDrive => "drive mismatch"
+        .BadMode => "lookup mode mismatch"
+        .BadVolumeSerial => "volume serial mismatch"
+        .BadRootFrn => "root FRN mismatch"
+        .BadUser => "user profile mismatch"
+        .BadJournalId => "journal ID changed"
+        .UsnWrapped => "journal wrapped past saved USN"
+        .UsnAhead => "saved USN ahead of live journal"
+        .BadCounts => "invalid counts"
+        .BadChecksum => "checksum mismatch"
+        .Truncated => "truncated file"
+        .BadEntry => "corrupt entry bounds"
+        .NotAscending => "FRN order invalid"
+    }
+}
+
+/// Fast 64-bit streaming checksum (processes 8 bytes per step for >3 GB/s throughput in release).
+pub struct CacheHasher {
+    pub state: u64
+}
+
+pub fn CacheHasher.new() -> CacheHasher {
+    CacheHasher { state: 0xCBF2_9CE4_8422_2325u64 }
+}
+
+@overflow(wrap)
+priv fn mix_u64(h: u64, word: u64) -> u64 {
+    let x = (h ^ word) * 0x1000_0000_01B3u64
+    x = x ^ (x >> 29)
+    x * 0x9E37_79B9_7F4A_7C15u64
+}
+
+@overflow(wrap)
+priv fn rd_u16_le_c(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8)
+}
+
+@overflow(wrap)
+priv fn rd_u32_le_c(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+@overflow(wrap)
+priv fn rd_u64_le_c(b: [u8], off: u64) -> u64 {
+    rd_u32_le_c(b, off).to_u64() | (rd_u32_le_c(b, off + 4u64).to_u64() << 32)
+}
+
+@overflow(wrap)
+priv fn wr_u16_le_c(mut b: [u8], off: u64, v: u16) {
+    b[off] = (v & 0xFFu16).to_u8()
+    b[off + 1u64] = ((v >> 8) & 0xFFu16).to_u8()
+}
+
+@overflow(wrap)
+priv fn wr_u32_le_c(mut b: [u8], off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24) & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+priv fn wr_u64_le_c(mut b: [u8], off: u64, v: u64) {
+    wr_u32_le_c(mut b, off, (v & 0xFFFF_FFFFu64).to_u32())
+    wr_u32_le_c(mut b, off + 4u64, ((v >> 32) & 0xFFFF_FFFFu64).to_u32())
+}
+
+@overflow(wrap)
+pub fn CacheHasher.update(mut h: CacheHasher, data: [u8]) {
+    let s = h.state
+    let n = data.len()
+    let i: u64 = 0u64
+    while i + 8u64 <= n {
+        let w = rd_u64_le_c(data, i)
+        s = mix_u64(s, w)
+        i += 8u64
+    }
+    if i < n {
+        let tail: u64 = 0u64
+        let shift: u64 = 0u64
+        while i < n {
+            tail = tail | (data[i].to_u64() << shift)
+            shift += 8u64
+            i += 1u64
+        }
+        s = mix_u64(s, tail ^ (n & 0xFFu64))
+    }
+    h.state = s
+}
+
+@overflow(wrap)
+pub fn CacheHasher.finish(h: CacheHasher) -> u64 {
+    let x = h.state
+    x = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9u64
+    x = (x ^ (x >> 27)) * 0x94D0_49BB_1331_11EBu64
+    x ^ (x >> 31)
+}
+
+/// Encodes the 104-byte fixed header into `out` (`out.len() >= 104`).
+pub fn encode_cache_header(hdr: CacheHeader, mut out: [u8]) {
+    out[0] = 'B'
+    out[1] = 'S'
+    out[2] = 'I'
+    out[3] = 'D'
+    out[4] = 'X'
+    out[5] = '0'
+    out[6] = '0'
+    out[7] = '1'
+    wr_u32_le_c(mut out, 8u64, hdr.version)
+    out[12] = hdr.drive
+    out[13] = hdr.mode
+    out[14] = 0u8
+    out[15] = 0u8
+    wr_u32_le_c(mut out, 16u64, hdr.volume_serial)
+    wr_u32_le_c(mut out, 20u64, hdr.user_len)
+    wr_u64_le_c(mut out, 24u64, hdr.root_frn)
+    wr_u64_le_c(mut out, 32u64, hdr.journal_id)
+    wr_u64_le_c(mut out, 40u64, hdr.saved_usn.to_u64())
+    wr_u64_le_c(mut out, 48u64, hdr.entry_count)
+    wr_u64_le_c(mut out, 56u64, hdr.names_len)
+    wr_u64_le_c(mut out, 64u64, hdr.file_count)
+    wr_u64_le_c(mut out, 72u64, hdr.dir_count)
+    wr_u64_le_c(mut out, 80u64, hdr.unresolved_count)
+    wr_u64_le_c(mut out, 88u64, hdr.internal_count)
+    wr_u64_le_c(mut out, 96u64, hdr.checksum)
+}
+
+/// Decodes and checks magic/bounds of the 104-byte fixed header.
+pub fn decode_cache_header(b: [u8]) -> CacheHeader fails { CacheReject } {
+    if b.len() < CACHE_HEADER_BYTES { fail CacheReject.Truncated }
+    if b[0] != 'B' || b[1] != 'S' || b[2] != 'I' || b[3] != 'D'
+        || b[4] != 'X' || b[5] != '0' || b[6] != '0' || b[7] != '1'
+    {
+        fail CacheReject.BadMagic
+    }
+    let version = rd_u32_le_c(b, 8u64)
+    if version != CACHE_VERSION { fail CacheReject.BadVersion }
+    let mode = b[13]
+    if mode != CACHE_MODE_BSEARCH { fail CacheReject.BadMode }
+    let user_len = rd_u32_le_c(b, 20u64)
+    if user_len > MAX_CACHE_USER_BYTES { fail CacheReject.BadUser }
+    let entry_count = rd_u64_le_c(b, 48u64)
+    let names_len = rd_u64_le_c(b, 56u64)
+    if entry_count == 0u64 || entry_count > MAX_CACHE_ENTRIES || names_len > MAX_CACHE_NAMES_BYTES {
+        fail CacheReject.BadCounts
+    }
+    let file_count = rd_u64_le_c(b, 64u64)
+    let dir_count = rd_u64_le_c(b, 72u64)
+    if dir_count == 0u64 || file_count + dir_count != entry_count {
+        fail CacheReject.BadCounts
+    }
+    CacheHeader {
+        version
+        drive: b[12]
+        mode
+        volume_serial: rd_u32_le_c(b, 16u64)
+        root_frn: rd_u64_le_c(b, 24u64)
+        journal_id: rd_u64_le_c(b, 32u64)
+        saved_usn: rd_u64_le_c(b, 40u64).to_i64()
+        entry_count
+        names_len
+        file_count
+        dir_count
+        unresolved_count: rd_u64_le_c(b, 80u64)
+        internal_count: rd_u64_le_c(b, 88u64)
+        checksum: rd_u64_le_c(b, 96u64)
+        user_len
+    }
+}
+
+/// Validates a decoded header against the live NTFS volume, journal cursor, and user profile.
+pub fn validate_cache_header(
+    hdr: CacheHeader,
+    cached_user: str,
+    expected_drive: u8,
+    expected_vol_serial: u32,
+    expected_root_frn: u64,
+    expected_user: str,
+    live_journal_id: u64,
+    live_first_usn: i64,
+    live_next_usn: i64,
+) fails { CacheReject } {
+    if hdr.version != CACHE_VERSION { fail CacheReject.BadVersion }
+    if hdr.drive != expected_drive { fail CacheReject.BadDrive }
+    if hdr.mode != CACHE_MODE_BSEARCH { fail CacheReject.BadMode }
+    if hdr.volume_serial == 0u32 || hdr.volume_serial != expected_vol_serial {
+        fail CacheReject.BadVolumeSerial
+    }
+    if hdr.root_frn == 0u64 || hdr.root_frn != expected_root_frn {
+        fail CacheReject.BadRootFrn
+    }
+    if std.text.ascii_lower_str(cached_user) != std.text.ascii_lower_str(expected_user) {
+        fail CacheReject.BadUser
+    }
+    if hdr.journal_id == 0u64 || hdr.journal_id != live_journal_id {
+        fail CacheReject.BadJournalId
+    }
+    if hdr.saved_usn < live_first_usn {
+        fail CacheReject.UsnWrapped
+    }
+    if hdr.saved_usn > live_next_usn {
+        fail CacheReject.UsnAhead
+    }
+}
+
+/// Packs one `Entry` into 12 little-endian bytes at `out[off..off+12]`.
+pub fn pack_entry(e: Entry, mut out: [u8], off: u64) {
+    wr_u32_le_c(mut out, off, e.parent_idx)
+    wr_u32_le_c(mut out, off + 4u64, e.name_off)
+    wr_u16_le_c(mut out, off + 8u64, e.name_len)
+    wr_u16_le_c(mut out, off + 10u64, e.flags)
+}
+
+/// Unpacks one `Entry` from 12 little-endian bytes at `src[off..off+12]`.
+pub fn unpack_entry(src: [u8], off: u64) -> Entry {
+    Entry {
+        parent_idx: rd_u32_le_c(src, off)
+        name_off: rd_u32_le_c(src, off + 4u64)
+        name_len: rd_u16_le_c(src, off + 8u64)
+        flags: rd_u16_le_c(src, off + 10u64)
+    }
+}
+
+pub fn pack_u64_le(v: u64, mut out: [u8], off: u64) {
+    wr_u64_le_c(mut out, off, v)
+}
+
+pub fn unpack_u64_le(src: [u8], off: u64) -> u64 {
+    rd_u64_le_c(src, off)
+}
+
+/// Validates structural invariants of a freshly loaded compacted `Index` in O(N).
+pub fn validate_loaded_index(idx: Index) fails { CacheReject } {
+    let n = idx.entries.len()
+    let names_len = idx.names.len()
+    if n == 0u64 || idx.frns.len() != n {
+        fail CacheReject.BadCounts
+    }
+    let root = idx.entries[0]
+    if !root.is_dir() || !root.is_internal() {
+        fail CacheReject.BadEntry
+    }
+    let i: u64 = 1u64
+    let prev_mft: u64 = 0u64
+    let has_prev = false
+    while i < n {
+        let e = idx.entries[i]
+        if e.parent_idx != NO_PARENT && e.parent_idx.to_u64() >= n {
+            fail CacheReject.BadEntry
+        }
+        let s = e.name_off.to_u64()
+        let l = e.name_len.to_u64()
+        if s + l > names_len {
+            fail CacheReject.BadEntry
+        }
+        let cur_mft = frn_mft_index(idx.frns[i])
+        if has_prev && cur_mft <= prev_mft {
+            fail CacheReject.NotAscending
+        }
+        prev_mft = cur_mft
+        has_prev = true
+        i += 1u64
+    }
+}
+
+/// Builds a finalized compacted `Index` from loaded cache vectors.
+pub fn Index.from_cache(
+    hdr: CacheHeader,
+    user_name: str,
+    move entries: Vec<Entry>,
+    move frns: Vec<u64>,
+    move names: Vec<u8>,
+) -> Index fails { CacheReject } {
+    let n = entries.len()
+    let names_len = names.len()
+    if n != hdr.entry_count || frns.len() != n || names_len != hdr.names_len {
+        fail CacheReject.BadCounts
+    }
+    let idx = Index {
+        drive_letter: hdr.drive
+        root_frn: hdr.root_frn
+        mode: .BSearch
+        entries: move entries
+        names: move names
+        frns: move frns
+        frn_map: FrnMap.empty()
+        parent_frns: Vec.new<u64>()
+        base_frn_count: n
+        last_mft_idx: if n > 1u64 { frn_mft_index(frns[n - 1u64]) } else { 0u64 }
+        has_last_mft: n > 1u64
+        out_of_order_count: 0u64
+        file_count: hdr.file_count
+        dir_count: hdr.dir_count
+        unresolved_count: hdr.unresolved_count
+        internal_count: hdr.internal_count
+        dead_name_bytes: 0u64
+        deleted_count: 0u64
+        compactions: 0u64
+        pending_entry_idxs: Vec.new<u32>()
+        pending_parent_frns: Vec.new<u64>()
+        tail_start_off: names_len
+        tail_entry_idxs: Vec.new<u32>()
+        tail_offs: Vec.new<u32>()
+        current_user: user_name.clone()
+        show_other_users: false
+        finalized: true
+    }
+    validate_loaded_index(idx)?
+    idx
+}

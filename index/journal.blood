@@ -176,6 +176,7 @@ priv fn update_entry_name_and_parent(
             e.name_off = new_off.to_u32()
             e.name_len = new_name.len().to_u16()
             idx.tail_entry_idxs.push(entry_idx)
+            idx.tail_offs.push(new_off.to_u32())
         }
     }
 
@@ -257,6 +258,7 @@ priv fn insert_live_entry(
     idx.frns.push(frn)
     idx.frn_map.insert(frn, entry_i)
     idx.tail_entry_idxs.push(entry_i)
+    idx.tail_offs.push(off_u64.to_u32())
     if is_dir {
         idx.dir_count += 1u64
     } else {
@@ -577,6 +579,7 @@ pub fn Index.compact(mut idx: Index) {
     let _ = std.mem.replace<Vec<u32>>(mut idx.pending_entry_idxs, move new_pending_idxs)
     let _ = std.mem.replace<Vec<u64>>(mut idx.pending_parent_frns, move new_pending_pfrns)
     let _ = std.mem.replace<Vec<u32>>(mut idx.tail_entry_idxs, Vec.new<u32>())
+    let _ = std.mem.replace<Vec<u32>>(mut idx.tail_offs, Vec.new<u32>())
 
     idx.base_frn_count = new_n
     idx.tail_start_off = new_names_len

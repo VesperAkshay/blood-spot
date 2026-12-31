@@ -365,11 +365,15 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
         }
     }
 
-    // Check live-created and live-renamed entries appended after tail_start_off.
+    // Check live-created and live-renamed entries appended after tail_start_off in O(T).
+    // Each push records its exact `name_off` in `tail_offs`; checking `e.name_off == tail_offs[ti]`
+    // guarantees every live entry is matched EXACTLY once (at its latest name) with zero O(T^2) scan!
     let ti: u64 = 0u64
     let tlen = idx.tail_entry_idxs.len()
+    let has_offs = idx.tail_offs.len() == tlen
     while ti < tlen {
-        let ei_u64 = idx.tail_entry_idxs[ti].to_u64()
+        let cur_ti = ti
+        let ei_u64 = idx.tail_entry_idxs[cur_ti].to_u64()
         ti += 1u64
         if ei_u64 >= ents.len() { continue }
         let e = ents[ei_u64]
@@ -377,16 +381,9 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
         let start = e.name_off.to_u64()
         // Only check once at its current offset (avoid double-counting entries renamed multiple times).
         if start < scan_end { continue }
-        let already = false
-        let prev_t: u64 = 0u64
-        while prev_t + 1u64 < ti {
-            if idx.tail_entry_idxs[prev_t].to_u64() == ei_u64 {
-                already = true
-                break
-            }
-            prev_t += 1u64
+        if has_offs {
+            if e.name_off != idx.tail_offs[cur_ti] { continue }
         }
-        if already { continue }
         let end = start + e.name_len.to_u64()
         if end - start < qlen { continue }
         let max_p = end - qlen

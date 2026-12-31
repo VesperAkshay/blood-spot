@@ -22,6 +22,23 @@ test "built-in entries return Windows Settings first for settings queries" {
     assert u.len() >= 1u64
     assert u[0].target == "ms-settings:windowsupdate"
 
+    let t = match_builtins("terminal")
+    assert t.len() >= 1u64
+    assert t[0].name == "Terminal"
+    assert t[0].target == "wt.exe"
+
+    let wt = match_builtins("wt")
+    assert wt.len() >= 1u64
+    assert wt[0].target == "wt.exe"
+
+    let c = match_builtins("calculator")
+    assert c.len() >= 1u64
+    assert c[0].target == "calc.exe"
+
+    let tm = match_builtins("task manager")
+    assert tm.len() >= 1u64
+    assert tm[0].target == "taskmgr.exe"
+
     // Non-matching queries must stay empty.
     assert match_builtins("chrome").len() == 0u64
     assert match_builtins("a").len() == 0u64

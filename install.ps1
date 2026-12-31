@@ -83,6 +83,16 @@ icacls.exe $installDir /inheritance:d | Out-Null
 icacls.exe $installDir /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" "BUILTIN\Users:(OI)(CI)RX" | Out-Null
 Write-Host "Locked down ACL on $installDir (Users: Read & Execute only; Admins/SYSTEM: Full)."
 
+# Create protected cache directory for verified index.bin (Admins/SYSTEM write only; Users read-only).
+$cacheDir = "C:\ProgramData\BloodSpotlight"
+if (-not (Test-Path -LiteralPath $cacheDir)) {
+    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+}
+icacls.exe $cacheDir /inheritance:r | Out-Null
+icacls.exe $cacheDir /remove:g "CREATOR OWNER" "BUILTIN\Users" | Out-Null
+icacls.exe $cacheDir /grant:r "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" "BUILTIN\Users:(OI)(CI)RX" | Out-Null
+Write-Host "Locked down ACL on $cacheDir (index cache writable by Admins/SYSTEM only)."
+
 # Prepare hidden launcher command arguments so no console window flashes and zero PowerShell wrapper stays resident.
 $driveUpper = $Drive.Trim().TrimEnd(':').ToUpper()
 $indexerExe = Join-Path $installDir "indexer.exe"
@@ -92,11 +102,21 @@ $psExe      = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $idxArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -Command `"Start-Process -FilePath '$indexerExe' -ArgumentList '$driveUpper','--user','$TargetUser' -WindowStyle Hidden`""
 $uiArgs  = "-NoProfile -NonInteractive -WindowStyle Hidden -Command `"Start-Process -FilePath '$uiExe' -ArgumentList '--start-hidden' -WindowStyle Hidden`""
 
-$taskSettings = New-ScheduledTaskSettingsSet `
+$idxTaskSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -MultipleInstances IgnoreNew `
+    -Priority 4 `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -Hidden
+
+$uiTaskSettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -Priority 4 `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -Hidden
 
@@ -104,21 +124,21 @@ $taskSettings = New-ScheduledTaskSettingsSet `
 $idxTaskName = "BloodSpotlight-Indexer"
 $idxAction   = New-ScheduledTaskAction -Execute $psExe -Argument $idxArgs -WorkingDirectory $installDir
 $idxTrigger  = New-ScheduledTaskTrigger -AtLogOn -User $userId
-$idxTrigger.Delay = "PT2S"
+$idxTrigger.Delay = "PT0S"
 $idxPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest
 Unregister-ScheduledTask -TaskName $idxTaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $idxTaskName -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $taskSettings -Description "Blood Spotlight elevated read-only NTFS indexer (runs for $userId only)." | Out-Null
-Write-Host "Registered task: $idxTaskName (AtLogOn=$userId, RunLevel=Highest)"
+Register-ScheduledTask -TaskName $idxTaskName -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $idxTaskSettings -Description "Blood Spotlight elevated read-only NTFS indexer (runs for $userId only)." | Out-Null
+Write-Host "Registered task: $idxTaskName (AtLogOn=$userId, RunLevel=Highest, Priority=4, Delay=0s)"
 
 # Task 2: Normal-user Floating UI (strictly RunLevel Limited — NEVER elevated).
 $uiTaskName = "BloodSpotlight-UI"
 $uiAction   = New-ScheduledTaskAction -Execute $psExe -Argument $uiArgs -WorkingDirectory $installDir
 $uiTrigger  = New-ScheduledTaskTrigger -AtLogOn -User $userId
-$uiTrigger.Delay = "PT5S"
+$uiTrigger.Delay = "PT1S"
 $uiPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 Unregister-ScheduledTask -TaskName $uiTaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $uiTaskName -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $taskSettings -Description "Blood Spotlight non-elevated floating search UI (runs for $userId only)." | Out-Null
-Write-Host "Registered task: $uiTaskName (AtLogOn=$userId, RunLevel=Limited)"
+Register-ScheduledTask -TaskName $uiTaskName -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $uiTaskSettings -Description "Blood Spotlight non-elevated floating search UI (runs for $userId only)." | Out-Null
+Write-Host "Registered task: $uiTaskName (AtLogOn=$userId, RunLevel=Limited, Priority=4, Delay=1s)"
 
 # Ensure config directory exists for TargetUser (do not overwrite an existing config.txt).
 $userProfilePath = "C:\Users\$TargetUser"

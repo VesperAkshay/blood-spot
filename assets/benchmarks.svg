@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 296" width="920" height="296" role="img" aria-labelledby="title desc">
+  <title id="title">Blood Spotlight v0.1.0 Benchmarks</title>
+  <desc id="desc">Measured idle RAM, startup time, and search latency on 1,750,470 NTFS entries on Windows 11.</desc>
+  <style>
+    .bg { fill: #161514; }
+    .surface { fill: #1F1E1C; stroke: rgba(233,229,221,0.14); stroke-width: 1; }
+    .ink { fill: #E9E5DD; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
+    .lead { fill: #A39C90; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
+    .ox { fill: #E0784F; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
+    .pa { fill: #6A9985; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
+    .bar-bg { fill: rgba(233,229,221,0.07); }
+    .bar { transform-box: fill-box; transform-origin: left center; animation: grow 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    @keyframes grow {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="920" height="296"/>
+  <rect fill="#D94E28" x="0" y="0" width="920" height="2"/>
+  <rect fill="none" stroke="rgba(233,229,221,0.18)" x="0.5" y="0.5" width="919" height="295"/>
+
+  <text class="lead" x="28" y="30" font-size="10.5" letter-spacing="1.6">MEASURED BENCHMARKS · 1,750,470 ENTRIES ON C:\ · WINDOWS 11</text>
+
+  <!-- Panel 1: Idle PrivateWS -->
+  <rect class="surface" x="28" y="48" width="422" height="106"/>
+  <text class="ink" x="44" y="70" font-size="12" font-weight="700">IDLE RAM (PrivateWS — Task Manager)</text>
+  <text class="lead" x="44" y="96" font-size="10">Everything + Flow Launcher</text>
+  <rect class="bar-bg" x="218" y="85" width="160" height="14"/>
+  <rect class="bar" x="218" y="85" width="160" height="14" fill="#5A554E"/>
+  <text class="lead" x="386" y="96" font-size="10.5" font-weight="700">369 MB</text>
+
+  <text class="ink" x="44" y="122" font-size="10">Blood Spotlight (idle)</text>
+  <rect class="bar-bg" x="218" y="111" width="160" height="14"/>
+  <rect class="bar" x="218" y="111" width="69" height="14" fill="#6A9985"/>
+  <text class="pa" x="386" y="122" font-size="10.5" font-weight="700">158.7</text>
+
+  <line x1="305" y1="80" x2="305" y2="134" stroke="#D94E28" stroke-width="1" stroke-dasharray="3 3"/>
+  <text class="ox" x="305" y="144" font-size="8.5" text-anchor="middle">200 MB TARGET (-57% vs baseline)</text>
+
+  <!-- Panel 2: Startup to READY -->
+  <rect class="surface" x="470" y="48" width="422" height="106"/>
+  <text class="ink" x="486" y="70" font-size="12" font-weight="700">STARTUP TIME TO READY</text>
+  <text class="lead" x="486" y="96" font-size="10">Cold NTFS scan (no cache)</text>
+  <rect class="bar-bg" x="666" y="85" width="150" height="14"/>
+  <rect class="bar" x="666" y="85" width="150" height="14" fill="#5A554E"/>
+  <text class="lead" x="824" y="96" font-size="10.5" font-weight="700">8,216 ms</text>
+
+  <text class="ink" x="486" y="122" font-size="10">Warm cache + USN replay</text>
+  <rect class="bar-bg" x="666" y="111" width="150" height="14"/>
+  <rect class="bar" x="666" y="111" width="4" height="14" fill="#6A9985"/>
+  <text class="pa" x="824" y="122" font-size="10.5" font-weight="700">144 ms</text>
+  <text class="lead" x="486" y="144" font-size="8.5">55 ms load + 64-bit checksum verify · 0 ms replay · 69 ms save</text>
+
+  <!-- Panel 3: Search Latency Before vs After -->
+  <rect class="surface" x="28" y="170" width="864" height="102"/>
+  <text class="ink" x="44" y="192" font-size="12" font-weight="700">SERVER SEARCH LATENCY — BEFORE vs AFTER O(T²) FIX (ms, lower is better)</text>
+
+  <!-- Legend -->
+  <rect x="650" y="182" width="10" height="10" fill="#5A554E"/>
+  <text class="lead" x="666" y="191" font-size="9.5">BEFORE</text>
+  <rect x="730" y="182" width="10" height="10" fill="#D94E28"/>
+  <text class="ox" x="746" y="191" font-size="9.5">AFTER (v0.1.0)</text>
+
+  <!-- Row 1: explorer -->
+  <text class="ink" x="44" y="218" font-size="10.5">"explorer"</text>
+  <rect class="bar-bg" x="150" y="207" width="220" height="7"/>
+  <rect class="bar" x="150" y="207" width="181" height="7" fill="#5A554E"/>
+  <rect class="bar" x="150" y="216" width="11" height="7" fill="#D94E28"/>
+  <text class="lead" x="378" y="214" font-size="9">111.7</text>
+  <text class="ox" x="378" y="224" font-size="9" font-weight="700">6.8 ms</text>
+
+  <!-- Row 2: terminal -->
+  <text class="ink" x="44" y="250" font-size="10.5">"terminal"</text>
+  <rect class="bar-bg" x="150" y="239" width="220" height="7"/>
+  <rect class="bar" x="150" y="239" width="220" height="7" fill="#5A554E"/>
+  <rect class="bar" x="150" y="248" width="10" height="7" fill="#D94E28"/>
+  <text class="lead" x="378" y="246" font-size="9">135.5</text>
+  <text class="ox" x="378" y="256" font-size="9" font-weight="700">6.0 ms</text>
+
+  <!-- Row 3: chrome -->
+  <text class="ink" x="470" y="218" font-size="10.5">"chrome"</text>
+  <rect class="bar-bg" x="572" y="207" width="220" height="7"/>
+  <rect class="bar" x="572" y="207" width="123" height="7" fill="#5A554E"/>
+  <rect class="bar" x="572" y="216" width="11" height="7" fill="#D94E28"/>
+  <text class="lead" x="800" y="214" font-size="9">76.1</text>
+  <text class="ox" x="800" y="224" font-size="9" font-weight="700">6.7 ms</text>
+
+  <!-- Row 4: "a" (932k hits) -->
+  <text class="ink" x="470" y="250" font-size="10.5">"a" (932k)</text>
+  <rect class="bar-bg" x="572" y="239" width="220" height="7"/>
+  <rect class="bar" x="572" y="239" width="218" height="7" fill="#5A554E"/>
+  <rect class="bar" x="572" y="248" width="56" height="7" fill="#D94E28"/>
+  <text class="lead" x="800" y="246" font-size="9">134.3</text>
+  <text class="ox" x="800" y="256" font-size="9" font-weight="700">34.3 ms</text>
+</svg>

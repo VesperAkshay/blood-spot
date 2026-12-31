@@ -141,6 +141,12 @@ pub fn file_mtime_100ns(path: str) -> u64 needs { Shell32 } {
     read_u64_le(data, 20u64)
 }
 
+/// Initializes COM STA on the current thread (needed before `SHGetFileInfoW` on a worker thread).
+pub fn co_init_sta() needs { Shell32 } {
+    if std.os.target_os() != 2u8 { return }
+    let _ = Shell32.co_initialize_ex(0u64, COINIT_APARTMENTTHREADED)
+}
+
 /// Checks if a path exists via `GetFileAttributesExW` (zero allocations beyond wide string).
 pub fn path_exists_w(path: str) -> bool needs { Shell32 } {
     if std.os.target_os() != 2u8 || path.len() == 0u64 { return false }

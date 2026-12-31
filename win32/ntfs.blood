@@ -370,6 +370,33 @@ pub fn volume_fs_name(drive: u8) -> str needs { Kernel32 } fails { WinError } {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// Queries the NTFS volume serial number of `drive:\` (0 if unavailable).
+pub fn volume_serial_number(drive: u8) -> u32 needs { Kernel32 } {
+    if std.os.target_os() != 2u8 { return 0u32 }
+    let upper = match normalize_drive_letter(drive) {
+        .Some(c) => c
+        .None => return 0u32
+    }
+    let root: [u16; 4] = [upper.to_u16(), 58u16, 92u16, 0u16]
+    let vol_name: [u16; 64] = [0u16; 64]
+    let fs_name: [u16; 32] = [0u16; 32]
+    let serial: u32 = 0u32
+    let max_comp: u32 = 0u32
+    let flags: u32 = 0u32
+    let ok = Kernel32.get_volume_information_w(
+        root,
+        mut vol_name,
+        64u32,
+        mut serial,
+        mut max_comp,
+        mut flags,
+        mut fs_name,
+        32u32,
+    )
+    if ok == 0 { return 0u32 }
+    serial
+}
+
 /// Queries the NTFS root directory's 64-bit File Reference Number (falls back to `5` if unavailable).
 pub fn query_root_frn(drive: u8) -> u64 needs { Kernel32 } {
     if std.os.target_os() != 2u8 { return 0x0005_0000_0000_0005u64 }

@@ -47,6 +47,13 @@ pub fn match_builtins(query: str) -> Vec<BuiltinHit> {
     check_builtin(q_lo, "Bluetooth & Devices", "Windows Settings", "ms-settings:bluetooth", "bluetooth devices mouse keyboard settings", mut out)
     check_builtin(q_lo, "Windows Update", "Windows Settings", "ms-settings:windowsupdate", "windows update patches settings", mut out)
     check_builtin(q_lo, "Apps & Features", "Windows Settings", "ms-settings:appsfeatures", "apps installed uninstall features settings", mut out)
+    check_builtin(q_lo, "Terminal", "Windows Terminal", "wt.exe", "windows terminal wt console shell", mut out)
+    check_builtin(q_lo, "Command Prompt", "Windows App", "cmd.exe", "command prompt cmd dos console terminal", mut out)
+    check_builtin(q_lo, "PowerShell", "Windows App", "powershell.exe", "windows powershell ps shell terminal", mut out)
+    check_builtin(q_lo, "Task Manager", "Windows App", "taskmgr.exe", "task manager taskmgr processes cpu ram", mut out)
+    check_builtin(q_lo, "Control Panel", "Windows App", "control.exe", "control panel settings", mut out)
+    check_builtin(q_lo, "Calculator", "Windows App", "calc.exe", "calculator calc math", mut out)
+    check_builtin(q_lo, "Paint", "Windows App", "mspaint.exe", "paint mspaint draw image", mut out)
 
     // Simple insertion sort descending by score (at most 7 entries).
     let i: u64 = 1u64

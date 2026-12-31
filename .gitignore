@@ -9,11 +9,13 @@ dist/
 target/
 build/
 
-# Large NTFS scan dumps & scratch logs
+# Large NTFS scan dumps & scratch files
 bench/paths_*.txt
 bench/phase3_*_paths.txt
 bench/stage.txt
 bench/tmp_pstat.txt
+bench/test_cache.bin*
+bench/*.err
 *.flag
 *.log
 

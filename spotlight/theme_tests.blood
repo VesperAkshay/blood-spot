@@ -1,0 +1,37 @@
+namespace spotlight
+
+test "ferric.tech theme parsing and dynamic panel height" {
+    assert parse_theme_kind("iron") is .Iron
+    assert parse_theme_kind("IRN") is .Iron
+    assert parse_theme_kind("paper") is .Paper
+    assert parse_theme_kind("PPR") is .Paper
+    assert parse_theme_kind("light") is .Paper
+    assert parse_theme_kind("unknown") is .Iron
+
+    assert ThemeKind.Iron.label() == "IRN"
+    assert ThemeKind.Paper.label() == "PPR"
+    assert read_theme_from_config("hotkey=Alt+Space\ntheme=paper\n") is .Some(.Paper)
+    assert read_theme_from_config("show_other_users=false\n") is .None
+
+    // Dynamic height grows snugly with rows and caps at 9 visible rows.
+    let h0 = compute_panel_height(0u64, false, true, false)
+    let h3 = compute_panel_height(3u64, true, true, false)
+    let h9 = compute_panel_height(9u64, true, true, false)
+    let h20 = compute_panel_height(20u64, true, true, false)
+    let h_off = compute_panel_height(0u64, false, false, false)
+
+    assert h0 < 110.0
+    assert h3 > h0
+    assert h9 > h3
+    assert h20 == h9 // capped at 9 visible rows (scrollable up to 20)
+    assert h_off > h0
+
+    // Short paths stay untouched; long paths middle-ellipsize cleanly on one line.
+    assert shorten_path_mid("C:\\Windows\\System32", 74u64) == "C:\\Windows\\System32"
+    let long_p = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.14179.0_x64__2p2nqsd0c76g0\\app\\resources\\plugins\\openai-bundled\\plugins\\plan"
+    let short_p = shorten_path_mid(long_p, 74u64)
+    assert short_p.len() <= 74u64
+    assert short_p.starts_with("C:\\")
+    assert short_p.contains("...")
+    assert short_p.ends_with("plugins\\plan")
+}

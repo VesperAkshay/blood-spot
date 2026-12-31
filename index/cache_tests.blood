@@ -1,0 +1,116 @@
+namespace index
+
+test "cache header round-trip and validation rejects stale or corrupt metadata" {
+    let hdr = CacheHeader {
+        version: CACHE_VERSION
+        drive: 'C'
+        mode: CACHE_MODE_BSEARCH
+        volume_serial: 0x1234_ABCDu32
+        root_frn: 5u64
+        journal_id: 9999u64
+        saved_usn: 5000i64
+        entry_count: 3u64
+        names_len: 12u64
+        file_count: 1u64
+        dir_count: 2u64
+        unresolved_count: 0u64
+        internal_count: 1u64
+        checksum: 0xDEAD_BEEF_CAFE_BABEu64
+        user_len: 5u32
+    }
+    let raw: [u8; 104] = [0u8; 104]
+    encode_cache_header(hdr, mut raw)
+    let dec = decode_cache_header(raw)?
+    assert dec.version == CACHE_VERSION
+    assert dec.volume_serial == 0x1234_ABCDu32
+    assert dec.journal_id == 9999u64
+    assert dec.saved_usn == 5000i64
+    assert dec.checksum == 0xDEAD_BEEF_CAFE_BABEu64
+
+    // Valid match passes.
+    validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2K22C", 9999u64, 1000i64, 6000i64)?
+
+    // Reject bad magic.
+    raw[0] = 'X'
+    assert try { let _ = decode_cache_header(raw)?; false } catch { CacheReject.BadMagic => true, _ => false }
+    raw[0] = 'B'
+
+    // Reject bad version.
+    raw[8] = 99u8
+    assert try { let _ = decode_cache_header(raw)?; false } catch { CacheReject.BadVersion => true, _ => false }
+    raw[8] = 1u8
+
+    // Reject volume serial mismatch, journal ID mismatch, USN wrapped, USN ahead, user mismatch.
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x9999_0000u32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadVolumeSerial => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 10000u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadJournalId => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 5001i64, 6000i64)?; false } catch { CacheReject.UsnWrapped => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 4999i64)?; false } catch { CacheReject.UsnAhead => true, _ => false }
+    assert try { validate_cache_header(dec, "proof", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadUser => true, _ => false }
+}
+
+test "cache checksum detects single-bit flip and validates loaded index order" {
+    let data: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let h1 = CacheHasher.new()
+    h1.update(data)
+    let c1 = h1.finish()
+
+    data[15] = 17u8
+    let h2 = CacheHasher.new()
+    h2.update(data)
+    let c2 = h2.finish()
+    assert c1 != c2
+
+    // Build small compacted index, pack & unpack entries/frns/names, validate loaded order.
+    let idx = Index.new('C', 5u64, 8u64, .BSearch)
+    let _ = idx.add_scanned(10u64, 5u64, "Docs", true)
+    let _ = idx.add_scanned(20u64, 10u64, "notes.txt", false)
+    idx.finalize(false)
+
+    let hdr = CacheHeader {
+        version: CACHE_VERSION
+        drive: 'C'
+        mode: CACHE_MODE_BSEARCH
+        volume_serial: 777u32
+        root_frn: 5u64
+        journal_id: 888u64
+        saved_usn: 100i64
+        entry_count: idx.entries.len()
+        names_len: idx.names.len()
+        file_count: idx.file_count
+        dir_count: idx.dir_count
+        unresolved_count: idx.unresolved_count
+        internal_count: idx.internal_count
+        checksum: c1
+        user_len: 5u32
+    }
+    let e_copy: Vec<Entry> = Vec.with_capacity<Entry>(idx.entries.len())
+    let f_copy: Vec<u64> = Vec.with_capacity<u64>(idx.frns.len())
+    let n_copy: Vec<u8> = Vec.with_capacity<u8>(idx.names.len())
+    let i: u64 = 0u64
+    while i < idx.entries.len() {
+        e_copy.push(idx.entries[i])
+        f_copy.push(idx.frns[i])
+        i += 1u64
+    }
+    n_copy.push_bytes(idx.names.view_of())
+
+    let loaded = Index.from_cache(hdr, "2k22c", move e_copy, move f_copy, move n_copy)?
+    assert loaded.build_path_str(2u32) == "C:\\Docs\\notes.txt"
+    let (hits, total) = loaded.search_top20("notes")
+    assert total == 1u64 && hits.len() == 1u64
+
+    // Out-of-order FRNs MUST be rejected.
+    let e_bad: Vec<Entry> = Vec.new<Entry>()
+    let f_bad: Vec<u64> = Vec.new<u64>()
+    let n_bad: Vec<u8> = Vec.new<u8>()
+    let j: u64 = 0u64
+    while j < idx.entries.len() {
+        e_bad.push(idx.entries[j])
+        j += 1u64
+    }
+    f_bad.push(5u64)
+    f_bad.push(20u64)
+    f_bad.push(10u64) // descending!
+    n_bad.push_bytes(idx.names.view_of())
+    assert try { let _ = Index.from_cache(hdr, "2k22c", move e_bad, move f_bad, move n_bad)?; false } catch { CacheReject.NotAscending => true, _ => false }
+}

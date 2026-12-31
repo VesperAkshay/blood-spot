@@ -170,3 +170,35 @@ test "PipeServer overlapped roundtrip does not hang or spin" {
         assert elapsed_ms >= 40u64
     }
 }
+
+test "resample_bgra_to_32 handles 64x64 downsample and live explorer.exe icon extraction" {
+    // 64x64 solid semi-transparent BGRA -> 32x32 preserves color and alpha.
+    let src: Vec<u8> = Vec.filled<u8>(64u64 * 64u64 * 4u64, 0u8)
+    let i: u64 = 0u64
+    while i < 64u64 * 64u64 {
+        let o = i * 4u64
+        src[o] = 200u8
+        src[o + 1u64] = 100u8
+        src[o + 2u64] = 50u8
+        src[o + 3u64] = 255u8
+        i += 1u64
+    }
+    let dst = resample_bgra_to_32(src.view_of(), 64u32, 64u32)
+    assert dst.len() == ICON_BYTES
+    assert dst[0] == 200u8 && dst[1] == 100u8 && dst[2] == 50u8 && dst[3] == 255u8
+
+    provide { Shell32, IconWin32 } {
+        co_init_sta()
+        let ex = extract_shell_icon_32(r"C:\Windows\explorer.exe", false, false)
+        let .Some(px) = ex else { assert false; return }
+        assert px.len() == ICON_BYTES
+        // Ensure icon is NOT all-transparent!
+        let non_zero_alpha: u64 = 0u64
+        let a: u64 = 3u64
+        while a < px.len() {
+            if px[a] > 0u8 { non_zero_alpha += 1u64 }
+            a += 4u64
+        }
+        assert non_zero_alpha > 50u64
+    }
+}

@@ -1,0 +1,200 @@
+/// Native Win32 shell icon extraction (`SHGetFileInfoW` -> `GetIconInfo` -> `GetDIBits`)
+/// producing crisp 32x32 BGRA8 buffers (`4,096` bytes) for `pkg/ui`'s D3D12 external textures.
+/// Handles 100%-200% DPI scaling and legacy 1-bit mask icons with zero `std.Unsafe` and zero GDI leaks.
+namespace win32
+
+pub const ICON_SIZE: u32 = 32u32
+pub const ICON_BYTES: u64 = 4096u64 // 32 * 32 * 4 (BGRA8)
+
+pub const SHGFI_ICON: u32 = 0x0000_0100u32
+pub const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010u32
+pub const FILE_ATTR_NORMAL: u32 = 0x0000_0080u32
+pub const FILE_ATTR_DIR: u32 = 0x0000_0010u32
+pub const DIB_RGB_COLORS: u32 = 0u32
+
+@target(os: "windows")
+pub shareable extern service IconWin32 {
+    fn sh_get_file_info_w(
+        @ptr path: [u16],
+        file_attrs: u32,
+        @ptr mut psfi: [u8],
+        cb_size: u32,
+        flags: u32,
+    ) -> u64 = "SHGetFileInfoW"
+
+    fn get_icon_info(hicon: u64, @ptr mut icon_info: [u8]) -> i32 = "GetIconInfo"
+    fn destroy_icon(hicon: u64) -> i32 = "DestroyIcon"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, hdc: u64) -> i32 = "ReleaseDC"
+    fn create_compatible_dc(hdc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(hdc: u64) -> i32 = "DeleteDC"
+    fn delete_object(hobj: u64) -> i32 = "DeleteObject"
+    fn get_object_w(hobj: u64, cb_buf: i32, @ptr mut buf: [u8]) -> i32 = "GetObjectW"
+
+    fn get_di_bits(
+        hdc: u64,
+        hbmp: u64,
+        start_scan: u32,
+        scan_lines: u32,
+        @ptr mut bits: [u8],
+        @ptr mut bmi: [u8],
+        usage: u32,
+    ) -> i32 = "GetDIBits"
+}
+
+/// Pure-Blood bilinear/nearest box resample of top-down BGRA8 `(src_w x src_h)` to `32x32` BGRA8.
+@overflow(wrap)
+pub fn resample_bgra_to_32(src: [u8], src_w: u32, src_h: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(ICON_BYTES, 0u8)
+    if src_w == 0u32 || src_h == 0u32 { return out }
+    let sw = src_w.to_u64()
+    let sh = src_h.to_u64()
+    if src.len() < sw * sh * 4u64 { return out }
+
+    if src_w == ICON_SIZE && src_h == ICON_SIZE {
+        let i: u64 = 0u64
+        while i < ICON_BYTES {
+            out[i] = src[i]
+            i += 1u64
+        }
+        return out
+    }
+
+    let y: u64 = 0u64
+    while y < 32u64 {
+        let sy0 = (y * sh) / 32u64
+        let sy1 = ((y + 1u64) * sh) / 32u64
+        if sy1 <= sy0 { sy1 = sy0 + 1u64 }
+        if sy1 > sh { sy1 = sh }
+        let x: u64 = 0u64
+        while x < 32u64 {
+            let sx0 = (x * sw) / 32u64
+            let sx1 = ((x + 1u64) * sw) / 32u64
+            if sx1 <= sx0 { sx1 = sx0 + 1u64 }
+            if sx1 > sw { sx1 = sw }
+
+            let sb: u64 = 0u64
+            let sg: u64 = 0u64
+            let sr: u64 = 0u64
+            let sa: u64 = 0u64
+            let cnt: u64 = 0u64
+            let sy = sy0
+            while sy < sy1 {
+                let sx = sx0
+                while sx < sx1 {
+                    let off = (sy * sw + sx) * 4u64
+                    let a = src[off + 3u64].to_u64()
+                    sb += src[off].to_u64() * a
+                    sg += src[off + 1u64].to_u64() * a
+                    sr += src[off + 2u64].to_u64() * a
+                    sa += a
+                    cnt += 1u64
+                    sx += 1u64
+                }
+                sy += 1u64
+            }
+            let dst = (y * 32u64 + x) * 4u64
+            if cnt > 0u64 && sa > 0u64 {
+                out[dst] = (sb / sa).to_u8()
+                out[dst + 1u64] = (sg / sa).to_u8()
+                out[dst + 2u64] = (sr / sa).to_u8()
+                out[dst + 3u64] = (sa / cnt).to_u8()
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    out
+}
+
+/// Applies a legacy 1-bit `hbmMask` (already read as top-down 32-bit BGRA) onto `color` when
+/// the icon carried no alpha channel (all alpha bytes are 0).
+priv fn apply_mask_if_no_alpha(mut color: Vec<u8>, mask: [u8]) {
+    let total = color.len()
+    let has_alpha = false
+    let i: u64 = 3u64
+    while i < total {
+        if color[i] != 0u8 {
+            has_alpha = true
+            break
+        }
+        i += 4u64
+    }
+    if has_alpha || mask.len() < total { return }
+    let p: u64 = 0u64
+    while p + 3u64 < total {
+        // In a Windows AND mask, white (255) is transparent and black (0) is opaque.
+        color[p + 3u64] = if mask[p] == 0u8 { 255u8 } else { 0u8 }
+        p += 4u64
+    }
+}
+
+/// Extracts a 32x32 BGRA8 shell icon for `path`. When `use_attrs` is true, queries the shell
+/// by extension / directory attribute (`SHGFI_USEFILEATTRIBUTES`) without touching disk.
+/// Safe to call from a background worker thread (must have called `CoInitializeEx` on that thread).
+@overflow(wrap)
+pub fn extract_shell_icon_32(path: str, is_dir: bool, use_attrs: bool) -> Option<Vec<u8>> needs { IconWin32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return .None }
+    let wpath = utf8_to_wide_nul(path)
+    // SHFILEINFOW on x64 is 696 bytes; hIcon is at offset 0.
+    let sfi: [u8; 696] = [0u8; 696]
+    let attrs: u32 = if is_dir { FILE_ATTR_DIR } else { FILE_ATTR_NORMAL }
+    let flags: u32 = SHGFI_ICON | (if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0u32 })
+    let ok = IconWin32.sh_get_file_info_w(wpath.view_of(), attrs, mut sfi, 696u32, flags)
+    if ok == 0u64 { return .None }
+    let hicon = read_u64_le(sfi, 0u64)
+    if hicon == 0u64 { return .None }
+    defer { let _ = IconWin32.destroy_icon(hicon) }
+
+    // ICONINFO on x64: fIcon(0), xHotspot(4), yHotspot(8), pad(12), hbmMask(16), hbmColor(24).
+    let ii: [u8; 32] = [0u8; 32]
+    if IconWin32.get_icon_info(hicon, mut ii) == 0 { return .None }
+    let hmask = read_u64_le(ii, 16u64)
+    let hcolor = read_u64_le(ii, 24u64)
+    defer {
+        if hmask != 0u64 { let _ = IconWin32.delete_object(hmask) }
+        if hcolor != 0u64 { let _ = IconWin32.delete_object(hcolor) }
+    }
+    if hcolor == 0u64 { return .None }
+
+    // BITMAP on x64: bmType(0), bmWidth(4), bmHeight(8), ... (32 bytes).
+    let bm: [u8; 32] = [0u8; 32]
+    if IconWin32.get_object_w(hcolor, 32, mut bm) == 0 { return .None }
+    let w = read_u32_le(bm, 4u64)
+    let h = read_u32_le(bm, 8u64)
+    if w == 0u32 || h == 0u32 || w > 512u32 || h > 512u32 { return .None }
+
+    let scr_dc = IconWin32.get_dc(0u64)
+    if scr_dc == 0u64 { return .None }
+    defer { let _ = IconWin32.release_dc(0u64, scr_dc) }
+    let mem_dc = IconWin32.create_compatible_dc(scr_dc)
+    if mem_dc == 0u64 { return .None }
+    defer { let _ = IconWin32.delete_dc(mem_dc) }
+
+    // BITMAPINFOHEADER (40 bytes): top-down 32-bit BI_RGB (negative biHeight).
+    let bmi: [u8; 44] = [0u8; 44]
+    write_u32_le(mut bmi, 0u64, 40u32)
+    write_u32_le(mut bmi, 4u64, w)
+    write_u32_le(mut bmi, 8u64, 0u32 - h) // -h (top-down)
+    bmi[12] = 1u8 // biPlanes = 1
+    bmi[14] = 32u8 // biBitCount = 32
+
+    let px_bytes = w.to_u64() * h.to_u64() * 4u64
+    let color: Vec<u8> = Vec.filled<u8>(px_bytes, 0u8)
+    let got_c = IconWin32.get_di_bits(mem_dc, hcolor, 0u32, h, mut color.view_of_mut(), mut bmi, DIB_RGB_COLORS)
+    if got_c == 0 { return .None }
+
+    if hmask != 0u64 {
+        let mask: Vec<u8> = Vec.filled<u8>(px_bytes, 0u8)
+        let bmi_m: [u8; 44] = [0u8; 44]
+        write_u32_le(mut bmi_m, 0u64, 40u32)
+        write_u32_le(mut bmi_m, 4u64, w)
+        write_u32_le(mut bmi_m, 8u64, 0u32 - h)
+        bmi_m[12] = 1u8
+        bmi_m[14] = 32u8
+        let _ = IconWin32.get_di_bits(mem_dc, hmask, 0u32, h, mut mask.view_of_mut(), mut bmi_m, DIB_RGB_COLORS)
+        apply_mask_if_no_alpha(mut color, mask.view_of())
+    }
+
+    .Some(resample_bgra_to_32(color.view_of(), w, h))
+}

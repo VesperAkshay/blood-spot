@@ -1,0 +1,205 @@
+/// Capped LRU icon slot cache for `spotlight.exe` (`MAX_ICON_SLOTS = 60`, ~240 KB total GPU/RAM).
+/// Maps normalized icon keys (`path` for `.exe`/`.lnk`/`.msc`/`.cpl`/builtins, `ext:.pdf` for
+/// generic files, `__dir__` for folders) to `ui.ExternalSlot` `1..=60`.
+namespace spotlight
+
+pub const MAX_ICON_SLOTS: u64 = 60u64
+
+priv fn ends_with_ci(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    let off = s.len() - suffix.len()
+    let i: u64 = 0u64
+    while i < suffix.len() {
+        let a = s.byte(off + i)
+        let b = suffix.byte(i)
+        let la = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        let lb = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if la != lb { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ext_of_path(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b = path.byte(i)
+        if b == '.' {
+            if path.len() - i <= 16u64 {
+                return std.text.ascii_lower_str(path[i..path.len()].clone())
+            }
+            return ""
+        }
+        if b == '\\' || b == '/' { return "" }
+    }
+    ""
+}
+
+pub struct IconLookupSpec {
+    pub key: str
+    pub shell_path: str
+    pub is_dir: bool
+    pub use_attrs: bool
+}
+
+/// Computes the cache key and `SHGetFileInfoW` target for a result row.
+pub fn icon_spec_for_row(path: str, is_dir: bool, is_builtin: bool, local_app_data: str) -> IconLookupSpec {
+    if is_builtin {
+        if path.starts_with("ms-settings:") {
+            return IconLookupSpec {
+                key: "builtin:settings"
+                shell_path: r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"
+                is_dir: false
+                use_attrs: false
+            }
+        }
+        if path == "wt.exe" {
+            let wt_path = if local_app_data.len() > 0u64 {
+                "$local_app_data\\Microsoft\\WindowsApps\\wt.exe"
+            } else {
+                r"C:\Windows\System32\cmd.exe"
+            }
+            return IconLookupSpec {
+                key: "builtin:wt"
+                shell_path: wt_path
+                is_dir: false
+                use_attrs: false
+            }
+        }
+        if path == "powershell.exe" {
+            return IconLookupSpec {
+                key: "builtin:powershell.exe"
+                shell_path: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+                is_dir: false
+                use_attrs: false
+            }
+        }
+        let sys_p = "C:\\Windows\\System32\\$path"
+        return IconLookupSpec {
+            key: "builtin:$path"
+            shell_path: sys_p
+            is_dir: false
+            use_attrs: false
+        }
+    }
+    if is_dir {
+        return IconLookupSpec {
+            key: "__dir__"
+            shell_path: r"C:\Windows"
+            is_dir: true
+            use_attrs: true
+        }
+    }
+    if ends_with_ci(path, ".exe")
+        || ends_with_ci(path, ".lnk")
+        || ends_with_ci(path, ".ico")
+        || ends_with_ci(path, ".msc")
+        || ends_with_ci(path, ".cpl")
+    {
+        return IconLookupSpec {
+            key: "app:${std.text.ascii_lower_str(path)}"
+            shell_path: path.clone()
+            is_dir: false
+            use_attrs: false
+        }
+    }
+    let ext = ext_of_path(path)
+    if ext.len() > 0u64 {
+        return IconLookupSpec {
+            key: "ext:$ext"
+            shell_path: "file$ext"
+            is_dir: false
+            use_attrs: true
+        }
+    }
+    IconLookupSpec {
+        key: "ext:none"
+        shell_path: "file"
+        is_dir: false
+        use_attrs: true
+    }
+}
+
+struct IconCacheEntry {
+    key: str
+    slot: u32
+    last_used: u64
+    failed: bool
+}
+
+pub struct IconCache {
+    entries: Vec<IconCacheEntry>
+    tick: u64
+    pub hits: u64
+    pub evictions: u64
+}
+
+pub fn IconCache.new() -> IconCache {
+    IconCache {
+        entries: Vec.with_capacity<IconCacheEntry>(MAX_ICON_SLOTS)
+        tick: 0u64
+        hits: 0u64
+        evictions: 0u64
+    }
+}
+
+/// Returns `Some(slot_1_to_60)` if already cached (and marks it recently used), or `None`.
+pub fn IconCache.lookup(mut c: IconCache, key: str) -> Option<u32> {
+    c.tick += 1u64
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].key == key {
+            c.entries[i].last_used = c.tick
+            if c.entries[i].failed { return .None }
+            c.hits += 1u64
+            return .Some(c.entries[i].slot)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// True if `key` is already in cache (succeeded or known failed — don't re-request).
+pub fn IconCache.contains(c: IconCache, key: str) -> bool {
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].key == key { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Allocates or reuses a capped LRU slot (`1..=60`) for `key`. Returns the assigned slot number.
+pub fn IconCache.insert(mut c: IconCache, key: str, failed: bool) -> u32 {
+    c.tick += 1u64
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].key == key {
+            c.entries[i].last_used = c.tick
+            c.entries[i].failed = failed
+            return c.entries[i].slot
+        }
+        i += 1u64
+    }
+    if c.entries.len() < MAX_ICON_SLOTS {
+        let slot = (c.entries.len() + 1u64).to_u32()
+        c.entries.push(IconCacheEntry { key: key.clone(), slot, last_used: c.tick, failed })
+        return slot
+    }
+    // Evict least-recently-used slot (strictly capped at 60 slots!).
+    let oldest_i: u64 = 0u64
+    let oldest_t = c.entries[0].last_used
+    let k: u64 = 1u64
+    while k < c.entries.len() {
+        if c.entries[k].last_used < oldest_t {
+            oldest_t = c.entries[k].last_used
+            oldest_i = k
+        }
+        k += 1u64
+    }
+    let reused_slot = c.entries[oldest_i].slot
+    c.entries[oldest_i] = IconCacheEntry { key: key.clone(), slot: reused_slot, last_used: c.tick, failed }
+    c.evictions += 1u64
+    reused_slot
+}

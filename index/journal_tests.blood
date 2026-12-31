@@ -227,3 +227,32 @@ test "renaming an early base entry never stalls search cursor for later entries"
     assert hits.len() == 12u64
     let _ = dir
 }
+
+test "repeated live renames never double-count or trigger O(T^2) slowdown" {
+    let root_frn: u64 = 5u64
+    let idx = Index.new('C', root_frn, 2048u64, .BSearch)
+    let dir = idx.add_scanned(10u64, root_frn, "Churn", true)
+    idx.finalize(false)
+
+    // Create 1000 files and rename each twice -> 3000 tail records.
+    let i: u64 = 0u64
+    while i < 1000u64 {
+        let frn = 100u64 + i
+        let _ = idx.apply_usn_event(frn, 10u64, "tmp_needle_${i}.txt", USN_CREATE, false)
+        let _ = idx.apply_usn_event(frn, 10u64, "mid_needle_${i}.txt", USN_RENAME_NEW, false)
+        let _ = idx.apply_usn_event(frn, 10u64, "fin_needle_${i}.txt", USN_RENAME_NEW, false)
+        i += 1u64
+    }
+    assert idx.tail_entry_idxs.len() == 3000u64
+    assert idx.tail_offs.len() == 3000u64
+
+    // Old names must return 0; final names must return exact 1000 (no double counting).
+    let (_, t_tmp) = idx.search_top20("tmp_needle")
+    assert t_tmp == 0u64
+    let (_, t_mid) = idx.search_top20("mid_needle")
+    assert t_mid == 0u64
+    let (h_fin, t_fin) = idx.search_top20("fin_needle")
+    assert t_fin == 1000u64
+    assert h_fin.len() == 20u64
+    let _ = dir
+}
