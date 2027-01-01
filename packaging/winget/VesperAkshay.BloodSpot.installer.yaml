@@ -19,6 +19,6 @@ ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-Setup-v0.2.1-win-x64.exe
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: F20CBFC6377AAC6BA3A415DC6A5DDAC6A66B635F86B82E62D5D6678502C63F4B
 ManifestType: installer
 ManifestVersion: 1.9.0
