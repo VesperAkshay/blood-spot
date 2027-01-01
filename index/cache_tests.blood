@@ -1,10 +1,12 @@
 namespace index
 
 test "cache header round-trip and validation rejects stale or corrupt metadata" {
+    assert CACHE_VERSION == 2u32
     let hdr = CacheHeader {
         version: CACHE_VERSION
         drive: 'C'
         mode: CACHE_MODE_BSEARCH
+        index_junk: false
         volume_serial: 0x1234_ABCDu32
         root_frn: 5u64
         journal_id: 9999u64
@@ -20,32 +22,49 @@ test "cache header round-trip and validation rejects stale or corrupt metadata" 
     }
     let raw: [u8; 104] = [0u8; 104]
     encode_cache_header(hdr, mut raw)
+    assert raw[14] == 0u8
     let dec = decode_cache_header(raw)?
     assert dec.version == CACHE_VERSION
+    assert !dec.index_junk
     assert dec.volume_serial == 0x1234_ABCDu32
     assert dec.journal_id == 9999u64
     assert dec.saved_usn == 5000i64
     assert dec.checksum == 0xDEAD_BEEF_CAFE_BABEu64
 
     // Valid match passes.
-    validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2K22C", 9999u64, 1000i64, 6000i64)?
+    validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2K22C", 9999u64, 1000i64, 6000i64, false)?
+
+    // Reject index_junk mismatch (changing config invalidates cache!).
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64, true)?; false } catch { CacheReject.BadIndexJunk => true, _ => false }
+
+    // Header byte [14] bit 0 encodes index_junk = true.
+    let hdr_junk = hdr
+    hdr_junk.index_junk = true
+    encode_cache_header(hdr_junk, mut raw)
+    assert (raw[14] & CACHE_FLAG_INDEX_JUNK) != 0u8
+    let dec_junk = decode_cache_header(raw)?
+    assert dec_junk.index_junk
+    validate_cache_header(dec_junk, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2K22C", 9999u64, 1000i64, 6000i64, true)?
+    assert try { validate_cache_header(dec_junk, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64, false)?; false } catch { CacheReject.BadIndexJunk => true, _ => false }
 
     // Reject bad magic.
     raw[0] = 'X'
     assert try { let _ = decode_cache_header(raw)?; false } catch { CacheReject.BadMagic => true, _ => false }
     raw[0] = 'B'
 
-    // Reject bad version.
+    // Reject bad version (including old v1 cache!).
+    raw[8] = 1u8
+    assert try { let _ = decode_cache_header(raw)?; false } catch { CacheReject.BadVersion => true, _ => false }
     raw[8] = 99u8
     assert try { let _ = decode_cache_header(raw)?; false } catch { CacheReject.BadVersion => true, _ => false }
-    raw[8] = 1u8
+    raw[8] = 2u8
 
     // Reject volume serial mismatch, journal ID mismatch, USN wrapped, USN ahead, user mismatch.
-    assert try { validate_cache_header(dec, "2k22c", 'C', 0x9999_0000u32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadVolumeSerial => true, _ => false }
-    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 10000u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadJournalId => true, _ => false }
-    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 5001i64, 6000i64)?; false } catch { CacheReject.UsnWrapped => true, _ => false }
-    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 4999i64)?; false } catch { CacheReject.UsnAhead => true, _ => false }
-    assert try { validate_cache_header(dec, "proof", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64)?; false } catch { CacheReject.BadUser => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x9999_0000u32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64, false)?; false } catch { CacheReject.BadVolumeSerial => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 10000u64, 1000i64, 6000i64, false)?; false } catch { CacheReject.BadJournalId => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 5001i64, 6000i64, false)?; false } catch { CacheReject.UsnWrapped => true, _ => false }
+    assert try { validate_cache_header(dec, "2k22c", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 4999i64, false)?; false } catch { CacheReject.UsnAhead => true, _ => false }
+    assert try { validate_cache_header(dec, "proof", 'C', 0x1234_ABCDu32, 5u64, "2k22c", 9999u64, 1000i64, 6000i64, false)?; false } catch { CacheReject.BadUser => true, _ => false }
 }
 
 test "cache checksum detects single-bit flip and validates loaded index order" {
@@ -70,6 +89,7 @@ test "cache checksum detects single-bit flip and validates loaded index order" {
         version: CACHE_VERSION
         drive: 'C'
         mode: CACHE_MODE_BSEARCH
+        index_junk: false
         volume_serial: 777u32
         root_frn: 5u64
         journal_id: 888u64
@@ -95,6 +115,7 @@ test "cache checksum detects single-bit flip and validates loaded index order" {
     n_copy.push_bytes(idx.names.view_of())
 
     let loaded = Index.from_cache(hdr, "2k22c", move e_copy, move f_copy, move n_copy)?
+    assert !loaded.index_junk
     assert loaded.build_path_str(2u32) == "C:\\Docs\\notes.txt"
     let (hits, total) = loaded.search_top20("notes")
     assert total == 1u64 && hits.len() == 1u64

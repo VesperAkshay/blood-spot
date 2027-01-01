@@ -1,0 +1,272 @@
+namespace index
+
+fn make_query_test_index() -> Index {
+    let root: u64 = 5u64
+    let idx = Index.new('C', root, 64u64, .BSearch)
+
+    let _ = idx.add_scanned(10u64, root, "Users", true)
+    let _ = idx.add_scanned(11u64, 10u64, "me", true)
+    let _ = idx.add_scanned(12u64, 11u64, "Downloads", true)
+    let _ = idx.add_scanned(13u64, 12u64, "Resume_2026.pdf", false)
+    let _ = idx.add_scanned(14u64, 12u64, "My Project Plan.docx", false)
+    let _ = idx.add_scanned(15u64, 12u64, "report.txt", false)
+    let _ = idx.add_scanned(16u64, 11u64, "Documents", true)
+    let _ = idx.add_scanned(17u64, 16u64, "resume_draft.txt", false)
+    let _ = idx.add_scanned(18u64, 16u64, "ReadMe.md", false)
+    let _ = idx.add_scanned(19u64, 16u64, "readme.md", false)
+    let _ = idx.add_scanned(20u64, 16u64, "café_menu.txt", false)
+    let _ = idx.add_scanned(21u64, 16u64, "UBER_guide.txt", false)
+    let _ = idx.add_scanned(22u64, 16u64, "über_notes.txt", false)
+    let _ = idx.add_scanned(23u64, 16u64, "Reports", true)
+
+    let _ = idx.add_scanned(30u64, root, "Program Files", true)
+    let _ = idx.add_scanned(31u64, 30u64, "Google", true)
+    let _ = idx.add_scanned(32u64, 31u64, "Chrome", true)
+    let _ = idx.add_scanned(33u64, 32u64, "Application", true)
+    let _ = idx.add_scanned(34u64, 33u64, "chrome.exe", false)
+    let _ = idx.add_scanned(35u64, 33u64, "chrome.dll", false)
+    let _ = idx.add_scanned(36u64, 33u64, "chrome_elf.dll", false)
+    let _ = idx.add_scanned(37u64, 33u64, "chrome.pak", false)
+    let _ = idx.add_scanned(38u64, 33u64, "chrome_helper.pyd", false)
+    let _ = idx.add_scanned(39u64, 30u64, "Firefox", true)
+    let _ = idx.add_scanned(40u64, 39u64, "firefox.exe", false)
+
+    let _ = idx.add_scanned(50u64, root, "Windows", true)
+    let _ = idx.add_scanned(51u64, 50u64, "System32", true)
+    let _ = idx.add_scanned(52u64, 51u64, "notepad.exe", false)
+    let _ = idx.add_scanned(53u64, 50u64, "WinSxS", true)
+    let _ = idx.add_scanned(54u64, 53u64, "amd64_explorer_123", true)
+    let _ = idx.add_scanned(55u64, 54u64, "explorer.exe", false)
+    let _ = idx.add_scanned(56u64, 54u64, "r", true)
+    let _ = idx.add_scanned(57u64, 56u64, "explorer.exe", false)
+    let _ = idx.add_scanned(58u64, 54u64, "explorer.dll", false)
+
+    let _ = idx.add_scanned(60u64, 11u64, "AppData", true)
+    let _ = idx.add_scanned(61u64, 60u64, "Local", true)
+    let _ = idx.add_scanned(62u64, 61u64, "ms-playwright", true)
+    let _ = idx.add_scanned(63u64, 62u64, "pw_junk.exe", false)
+
+    idx.finalize(false)
+    idx
+}
+
+test "parse_query handles operators, quotes, exclusions, path, and case" {
+    let pq = parse_query("chrome !dll ext:.pdf folder: \"my project\" path:downloads case:ReadMe")
+    assert pq.case_sensitive
+    assert pq.filter_kind == KIND_FOLDER
+    assert pq.ext_filter == "pdf"
+    assert pq.has_quoted
+    assert pq.terms.len() == 3u64
+    assert pq.excludes.len() == 1u64
+    assert pq.excludes[0] == "dll"
+    assert pq.path_filters.len() == 1u64
+    assert pq.path_filters[0] == "downloads"
+
+    let pq2 = parse_query("*.PDF !*.dll")
+    assert pq2.ext_filter == "pdf"
+    assert pq2.exclude_exts.len() == 1u64
+    assert pq2.exclude_exts[0] == "dll"
+
+    let pq3 = parse_query(r"downloads\resume")
+    assert pq3.path_filters.len() == 1u64
+    assert pq3.terms.len() == 0u64
+
+    let pq4 = parse_query("ReadMe case:")
+    assert pq4.case_sensitive
+    assert pq4.terms[0] == "ReadMe"
+}
+
+test "multi-term AND, !exclude, quoted phrase, ext, kind, path, and case filters" {
+    let idx = make_query_test_index()
+    let sc = SearchCache.new()
+
+    // Multi-term AND
+    let (h_and, t_and) = idx.search_parsed(mut sc, "pdf resume", 20u64)
+    assert t_and == 1u64
+    assert idx.build_path_str(h_and[0].entry_idx) == r"C:\Users\me\Downloads\Resume_2026.pdf"
+
+    // Negation !dll
+    let (h_neg, t_neg) = idx.search_parsed(mut sc, "chrome !dll !pak !pyd", 20u64)
+    assert t_neg == 2u64 // Chrome dir + chrome.exe
+    assert idx.build_path_str(h_neg[0].entry_idx) == r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+    // Quoted phrase with spaces
+    let (h_q, t_q) = idx.search_parsed(mut sc, "\"project plan\"", 20u64)
+    assert t_q == 1u64
+    assert idx.build_path_str(h_q[0].entry_idx) == r"C:\Users\me\Downloads\My Project Plan.docx"
+
+    // ext:pdf and *.pdf
+    let (h_ext, t_ext) = idx.search_parsed(mut sc, "ext:pdf", 20u64)
+    assert t_ext == 1u64
+    assert idx.build_path_str(h_ext[0].entry_idx) == r"C:\Users\me\Downloads\Resume_2026.pdf"
+
+    let (h_glob, t_glob) = idx.search_parsed(mut sc, "*.pdf", 20u64)
+    assert t_glob == 1u64
+    assert idx.build_path_str(h_glob[0].entry_idx) == r"C:\Users\me\Downloads\Resume_2026.pdf"
+
+    // folder: vs file:
+    let (h_dir, t_dir) = idx.search_parsed(mut sc, "report folder:", 20u64)
+    assert t_dir == 1u64
+    assert idx.build_path_str(h_dir[0].entry_idx) == r"C:\Users\me\Documents\Reports"
+
+    let (h_file, t_file) = idx.search_parsed(mut sc, "report file:", 20u64)
+    assert t_file == 1u64
+    assert idx.build_path_str(h_file[0].entry_idx) == r"C:\Users\me\Downloads\report.txt"
+
+    // path:downloads and backslash term
+    let (h_path, t_path) = idx.search_parsed(mut sc, "resume path:downloads", 20u64)
+    assert t_path == 1u64
+    assert idx.build_path_str(h_path[0].entry_idx) == r"C:\Users\me\Downloads\Resume_2026.pdf"
+
+    let (h_bs, t_bs) = idx.search_parsed(mut sc, r"documents\resume", 20u64)
+    assert t_bs == 1u64
+    assert idx.build_path_str(h_bs[0].entry_idx) == r"C:\Users\me\Documents\resume_draft.txt"
+
+    // case: override
+    let (h_cs, t_cs) = idx.search_parsed(mut sc, "case:ReadMe", 20u64)
+    assert t_cs == 1u64
+    assert idx.build_path_str(h_cs[0].entry_idx) == r"C:\Users\me\Documents\ReadMe.md"
+
+    let (_, t_ci) = idx.search_parsed(mut sc, "readme", 20u64)
+    assert t_ci == 2u64
+}
+
+test "smart extension noise penalty applies unless explicitly requested" {
+    let idx = make_query_test_index()
+    let sc = SearchCache.new()
+    let pq_plain = parse_query("chrome")
+    assert noise_ext_penalty("chrome.dll", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.pak", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.pyd", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.sys", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.browser", 0u64, 14u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.mui", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.cat", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.dat", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.etl", 0u64, 10u64, pq_plain) == NOISE_EXT_PENALTY
+    assert noise_ext_penalty("chrome.exe", 0u64, 10u64, pq_plain) == 0
+
+    let pq_ext = parse_query("chrome ext:dll")
+    assert noise_ext_penalty("chrome.dll", 0u64, 10u64, pq_ext) == 0
+    let pq_typed = parse_query("chrome.dll")
+    assert noise_ext_penalty("chrome.dll", 0u64, 10u64, pq_typed) == 0
+
+    // chrome.exe and Chrome folder must beat chrome.dll, chrome.pak, chrome_helper.pyd.
+    let (h, _) = idx.search_parsed(mut sc, "chrome", 10u64)
+    assert idx.build_path_str(h[0].entry_idx) == r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    assert h[0].score > h[h.len() - 1u64].score
+}
+
+test "unicode case-insensitive fallback folds latin-1 characters" {
+    let idx = make_query_test_index()
+    let sc = SearchCache.new()
+
+    let (h_cafe, t_cafe) = idx.search_parsed(mut sc, "CAFÉ", 10u64)
+    assert t_cafe == 1u64
+    assert idx.build_path_str(h_cafe[0].entry_idx) == r"C:\Users\me\Documents\café_menu.txt"
+
+    let (h_uber, t_uber) = idx.search_parsed(mut sc, "ÜBER", 10u64)
+    assert t_uber == 1u64
+    assert idx.build_path_str(h_uber[0].entry_idx) == r"C:\Users\me\Documents\über_notes.txt"
+}
+
+test "bounded typo tolerance finds hot apps only when normal hits < 5" {
+    let idx = make_query_test_index()
+    let sc = SearchCache.new()
+
+    assert bounded_damerau_dist("chrme", "chrome", 1u64) == 1u64
+    assert bounded_damerau_dist("chorme", "chrome", 1u64) == 1u64
+    assert bounded_damerau_dist("firefx", "firefox", 2u64) == 1u64
+    assert bounded_damerau_dist("abcdef", "zzzzzz", 2u64) > 2u64
+
+    // "chrme" has 0 normal hits -> typo fallback finds chrome.exe!
+    let (h_ty, t_ty) = idx.search_parsed(mut sc, "chrme", 10u64)
+    assert t_ty >= 1u64
+    assert idx.build_path_str(h_ty[0].entry_idx) == r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+    // "notpad" finds notepad.exe!
+    let (h_np, t_np) = idx.search_parsed(mut sc, "notpad", 10u64)
+    assert t_np >= 1u64
+    assert idx.build_path_str(h_np[0].entry_idx) == r"C:\Windows\System32\notepad.exe"
+}
+
+test "SearchCache narrows strictly extending queries and invalidates on compact or mutation" {
+    let idx = make_query_test_index()
+    let sc = SearchCache.new()
+
+    let (_, t1) = idx.search_parsed(mut sc, "chr", 20u64)
+    assert !sc.used_last
+    assert sc.valid
+    assert sc.len() == t1
+
+    let (h2, t2) = idx.search_parsed(mut sc, "chro", 20u64)
+    assert sc.used_last
+    assert t2 == t1
+    assert h2.len() > 0u64
+
+    let (_, t3) = idx.search_parsed(mut sc, "chrome.e", 20u64)
+    assert sc.used_last
+    assert t3 == 1u64
+
+    // Filter change invalidates narrowing.
+    let (_, _) = idx.search_parsed(mut sc, "chrome.ex ext:exe", 20u64)
+    assert !sc.used_last
+
+    // Live USN event invalidates narrowing safely.
+    let _ = idx.search_parsed(mut sc, "chro", 20u64)
+    assert sc.valid
+    let _ = idx.apply_usn_event(900u64, 33u64, "chrome_new.exe", USN_CREATE, false)
+    let (h_after, t_after) = idx.search_parsed(mut sc, "chrome_n", 20u64)
+    assert !sc.used_last
+    assert t_after >= 1u64
+    assert sc.len() == 1u64
+    assert idx.build_path_str(h_after[0].entry_idx) == r"C:\Program Files\Google\Chrome\Application\chrome_new.exe"
+
+    // Compaction invalidates narrowing safely.
+    idx.compact()
+    let (_, _) = idx.search_parsed(mut sc, "chrome_ne", 20u64)
+    assert !sc.used_last
+}
+
+test "index_junk=false drops TIER_JUNK entries while preserving TIER_WINSXS_EXE paths" {
+    let root: u64 = 5u64
+    let idx = Index.new('C', root, 32u64, .BSearch)
+    idx.set_index_junk(false)
+
+    let _ = idx.add_scanned(10u64, root, "Windows", true)
+    let _ = idx.add_scanned(11u64, 10u64, "WinSxS", true)
+    let _ = idx.add_scanned(12u64, 11u64, "amd64_explorer_123", true)
+    let exe_i = idx.add_scanned(13u64, 12u64, "explorer.exe", false)
+    let _ = idx.add_scanned(14u64, 12u64, "r", true)
+    let _ = idx.add_scanned(15u64, 14u64, "explorer.exe", false)
+    let _ = idx.add_scanned(16u64, 12u64, "explorer.dll", false)
+    let _ = idx.add_scanned(20u64, root, "Users", true)
+    let _ = idx.add_scanned(21u64, 20u64, "me", true)
+    let _ = idx.add_scanned(22u64, 21u64, "ms-playwright", true)
+    let _ = idx.add_scanned(23u64, 22u64, "junk_browser.exe", false)
+    idx.finalize(true)
+
+    let _ = exe_i
+    // Only WinSxS\amd64_explorer_123\explorer.exe survives (r\explorer.exe, explorer.dll, ms-playwright dropped!).
+    let (he, te) = idx.search("explorer", 10u64)
+    assert te == 1u64
+    assert idx.build_path_str(he[0].entry_idx) == r"C:\Windows\WinSxS\amd64_explorer_123\explorer.exe"
+    assert idx.entries[he[0].entry_idx.to_u64()].tier() == TIER_WINSXS_EXE
+
+    let (_, tj) = idx.search("junk_browser", 10u64)
+    assert tj == 0u64
+    let (_, tp) = idx.search("ms-playwright", 10u64)
+    assert tp == 0u64
+    let (_, td) = idx.search("explorer.dll", 10u64)
+    assert td == 0u64
+
+    // WinSxS\amd64_explorer_123 ancestor dirs were kept ONLY for path building, NOT searchable!
+    let (_, tw) = idx.search("WinSxS", 10u64)
+    assert tw == 0u64
+
+    // Compaction also respects index_junk=false and preserves TIER_WINSXS_EXE.
+    idx.compact()
+    let (he2, te2) = idx.search("explorer", 10u64)
+    assert te2 == 1u64
+    assert idx.build_path_str(he2[0].entry_idx) == r"C:\Windows\WinSxS\amd64_explorer_123\explorer.exe"
+}

@@ -19,12 +19,14 @@ test "ferric.tech theme parsing and dynamic panel height" {
     let h9 = compute_panel_height(9u64, true, true, false)
     let h20 = compute_panel_height(20u64, true, true, false)
     let h_off = compute_panel_height(0u64, false, false, false)
+    let h_rec = compute_panel_height_ex(3u64, false, true, false, true)
 
     assert h0 < 110.0
     assert h3 > h0
     assert h9 > h3
     assert h20 == h9 // capped at 9 visible rows (scrollable up to 20)
     assert h_off > h0
+    assert h_rec > h3
 
     // Short paths stay untouched; long paths middle-ellipsize cleanly on one line.
     assert shorten_path_mid("C:\\Windows\\System32", 74u64) == "C:\\Windows\\System32"
@@ -34,4 +36,14 @@ test "ferric.tech theme parsing and dynamic panel height" {
     assert short_p.starts_with("C:\\")
     assert short_p.contains("...")
     assert short_p.ends_with("plugins\\plan")
+
+    // Relative age formatting for empty-bar RECENT rows.
+    let now: u64 = 1_700_000_000u64
+    assert format_relative_age(0u64, now) == ""
+    assert format_relative_age(now, now) == "just now"
+    assert format_relative_age(now - 59u64, now) == "just now"
+    assert format_relative_age(now - 120u64, now) == "2m ago"
+    assert format_relative_age(now - 10_800u64, now) == "3h ago"
+    assert format_relative_age(now - 90_000u64, now) == "yesterday"
+    assert format_relative_age(now - 4u64 * 86_400u64, now) == "4d ago"
 }

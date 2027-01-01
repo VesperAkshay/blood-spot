@@ -1,0 +1,174 @@
+/// Pure-Blood UTF-8 single-line text editor for the native Win32 search bar.
+/// Handles Space, Backspace, Delete, Left/Right/Home/End, Ctrl+A, Ctrl+Backspace,
+/// Ctrl+V paste, and full UTF-16/Unicode input (including surrogate pairs / emoji / CJK).
+namespace spotlight
+
+pub struct SearchEditor {
+    pub text: str
+    pub caret: u64       // UTF-8 byte offset in `0..=text.len()`
+    pub select_all: bool
+    pending_hi_surrogate: u16
+}
+
+pub fn SearchEditor.new(initial: str) -> SearchEditor {
+    SearchEditor {
+        text: initial.clone()
+        caret: initial.len()
+        select_all: false
+        pending_hi_surrogate: 0u16
+    }
+}
+
+priv fn prev_char_boundary(s: str, off: u64) -> u64 {
+    if off == 0u64 { return 0u64 }
+    let i = off - 1u64
+    while i > 0u64 && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i -= 1u64
+    }
+    i
+}
+
+priv fn next_char_boundary(s: str, off: u64) -> u64 {
+    let n = s.len()
+    if off >= n { return n }
+    let i = off + 1u64
+    while i < n && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i += 1u64
+    }
+    i
+}
+
+@overflow(wrap)
+priv fn encode_utf8_scalar(cp: u32) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(4u64)
+    if cp < 0x80u32 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push((0xC0u32 | (cp >> 6)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x1_0000u32 {
+        out.push((0xE0u32 | (cp >> 12)).to_u8())
+        out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push((0xF0u32 | (cp >> 18)).to_u8())
+        out.push((0x80u32 | ((cp >> 12) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn SearchEditor.insert_str(mut e: SearchEditor, ins: str) -> bool {
+    if ins.len() == 0u64 { return false }
+    if e.select_all {
+        e.text = ins.clone()
+        e.caret = e.text.len()
+        e.select_all = false
+        return true
+    }
+    let before = e.text[0u64..e.caret]
+    let after = e.text[e.caret..e.text.len()]
+    e.text = "${before}${ins}${after}"
+    e.caret += ins.len()
+    true
+}
+
+/// Processes one Win32 `WM_CHAR` UTF-16 code unit (combines surrogate pairs cleanly).
+pub fn SearchEditor.on_utf16_char(mut e: SearchEditor, unit: u16) -> bool {
+    // Ignore control chars (Backspace=8, Tab=9, Enter=13, Escape=27, Ctrl+A=1, Ctrl+V=22, etc.).
+    if unit < 0x20u16 || unit == 0x7Fu16 {
+        e.pending_hi_surrogate = 0u16
+        return false
+    }
+    if unit >= 0xD800u16 && unit <= 0xDBFFu16 {
+        e.pending_hi_surrogate = unit
+        return false
+    }
+    if unit >= 0xDC00u16 && unit <= 0xDFFFu16 {
+        if e.pending_hi_surrogate != 0u16 {
+            let hi = e.pending_hi_surrogate.to_u32()
+            let lo = unit.to_u32()
+            e.pending_hi_surrogate = 0u16
+            let cp = 0x1_0000u32 + (((hi - 0xD800u32) << 10) | (lo - 0xDC00u32))
+            return e.insert_str(encode_utf8_scalar(cp))
+        }
+        return false
+    }
+    e.pending_hi_surrogate = 0u16
+    e.insert_str(encode_utf8_scalar(unit.to_u32()))
+}
+
+pub fn SearchEditor.backspace(mut e: SearchEditor) -> bool {
+    if e.select_all {
+        e.text = ""
+        e.caret = 0u64
+        e.select_all = false
+        return true
+    }
+    if e.caret == 0u64 { return false }
+    let prev = prev_char_boundary(e.text, e.caret)
+    e.text = "${e.text[0u64..prev]}${e.text[e.caret..e.text.len()]}"
+    e.caret = prev
+    true
+}
+
+pub fn SearchEditor.backspace_word(mut e: SearchEditor) -> bool {
+    if e.select_all {
+        e.text = ""
+        e.caret = 0u64
+        e.select_all = false
+        return true
+    }
+    if e.caret == 0u64 { return false }
+    let p = e.caret
+    while p > 0u64 && e.text.byte(p - 1u64) == ' ' {
+        p -= 1u64
+    }
+    while p > 0u64 && e.text.byte(p - 1u64) != ' ' {
+        p = prev_char_boundary(e.text, p)
+    }
+    e.text = "${e.text[0u64..p]}${e.text[e.caret..e.text.len()]}"
+    e.caret = p
+    true
+}
+
+pub fn SearchEditor.delete_forward(mut e: SearchEditor) -> bool {
+    if e.select_all {
+        e.text = ""
+        e.caret = 0u64
+        e.select_all = false
+        return true
+    }
+    if e.caret >= e.text.len() { return false }
+    let nxt = next_char_boundary(e.text, e.caret)
+    e.text = "${e.text[0u64..e.caret]}${e.text[nxt..e.text.len()]}"
+    true
+}
+
+pub fn SearchEditor.move_left(mut e: SearchEditor) {
+    e.select_all = false
+    e.caret = prev_char_boundary(e.text, e.caret)
+}
+
+pub fn SearchEditor.move_right(mut e: SearchEditor) {
+    e.select_all = false
+    e.caret = next_char_boundary(e.text, e.caret)
+}
+
+pub fn SearchEditor.move_home(mut e: SearchEditor) {
+    e.select_all = false
+    e.caret = 0u64
+}
+
+pub fn SearchEditor.move_end(mut e: SearchEditor) {
+    e.select_all = false
+    e.caret = e.text.len()
+}
+
+pub fn SearchEditor.mark_select_all(mut e: SearchEditor) {
+    if e.text.len() > 0u64 {
+        e.select_all = true
+        e.caret = e.text.len()
+    }
+}

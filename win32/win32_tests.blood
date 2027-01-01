@@ -4,6 +4,28 @@ test "ioctl constants match Windows SDK 10.0.22621" {
     assert FSCTL_ENUM_USN_DATA == 0x0009_00B3u32
     assert FSCTL_READ_USN_JOURNAL == 0x0009_00BBu32
     assert FSCTL_QUERY_USN_JOURNAL == 0x0009_00F4u32
+    assert USN_REASON_HARD_LINK_CHANGE == 0x0001_0000u32
+    assert (SPOTLIGHT_REASON_MASK & USN_REASON_HARD_LINK_CHANGE) == 0u32
+    assert (SPOTLIGHT_REASON_MASK & USN_REASON_FILE_CREATE) != 0u32
+    assert (SPOTLIGHT_REASON_MASK & USN_REASON_FILE_DELETE) != 0u32
+    assert (SPOTLIGHT_REASON_MASK & USN_REASON_RENAME_NEW_NAME) != 0u32
+}
+
+test "hard-link-only USN record does not trigger SPOTLIGHT_REASON_MASK delete" {
+    let rec: [u8; 64] = [0u8; 64]
+    write_u32_le(mut rec, 0u64, 64u32)
+    rec[4] = 2u8
+    write_u64_le(mut rec, 8u64, 0x0002_0000_0000_5555u64)
+    write_u64_le(mut rec, 16u64, 0x0005_0000_0000_0005u64)
+    write_i64_le(mut rec, 24u64, 999i64)
+    write_u32_le(mut rec, 40u64, USN_REASON_HARD_LINK_CHANGE | USN_REASON_CLOSE)
+    rec[56] = 2u8
+    rec[58] = 60u8
+    rec[60] = 'a'
+    let .Some(r) = parse_usn_record_v2(rec, 0u64, 64u64) else { assert false; return }
+    assert (r.reason & USN_REASON_HARD_LINK_CHANGE) != 0u32
+    assert (r.reason & USN_REASON_FILE_DELETE) == 0u32
+    assert (r.reason & SPOTLIGHT_REASON_MASK) == 0u32
 }
 
 test "normalize drive letter" {

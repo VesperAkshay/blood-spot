@@ -1,0 +1,52 @@
+namespace spotlight
+
+test "SearchEditor handles Space, Backspace, Ctrl+Backspace, cursor moves, Ctrl+A, paste, and Unicode" {
+    let e = SearchEditor.new("")
+
+    assert e.on_utf16_char('f')
+    assert e.on_utf16_char('i')
+    assert e.on_utf16_char('l')
+    assert e.on_utf16_char('e')
+    assert e.on_utf16_char(' ')
+    assert e.on_utf16_char('e')
+    assert e.on_utf16_char('x')
+    assert e.text == "file ex"
+
+    assert e.backspace()
+    assert e.text == "file e"
+
+    // Move Left x2, insert space at caret.
+    e.move_left()
+    e.move_left()
+    assert e.on_utf16_char(' ')
+    assert e.text == "file  e"
+
+    e.move_home()
+    assert e.caret == 0u64
+    e.move_end()
+    assert e.caret == e.text.len()
+
+    // Ctrl+Backspace deletes word before caret.
+    assert e.backspace_word()
+    assert e.text == "file  "
+    assert e.backspace_word()
+    assert e.text == ""
+
+    // Ctrl+A + paste replaces selection with UTF-8 Unicode.
+    assert e.insert_str("old query")
+    e.mark_select_all()
+    assert e.select_all
+    assert e.insert_str("café 日本語 report")
+    assert e.text == "café 日本語 report"
+
+    // Control characters ignored on WM_CHAR.
+    assert !e.on_utf16_char(0x01u16)
+    assert !e.on_utf16_char(0x08u16)
+    assert !e.on_utf16_char(0x16u16)
+
+    // UTF-16 surrogate pair (🚀 U+1F680).
+    e.mark_select_all()
+    assert !e.on_utf16_char(0xD83Du16)
+    assert e.on_utf16_char(0xDE80u16)
+    assert e.text == "🚀"
+}

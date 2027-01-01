@@ -84,9 +84,13 @@ test "protocol rejects malformed, oversized, unknown opcode, bad utf8, and trail
     let bad_ver: [u8; 4] = ['B', 'S', 99u8, OP_STATUS]
     assert try { let _ = decode_request_payload(bad_ver)?; false } catch { ProtoError.BadVersion => true, _ => false }
 
-    // Disallowed opcodes (open/run/write/delete must never be accepted)
-    let bad_op: [u8; 4] = ['B', 'S', 1u8, 3u8]
+    // Disallowed opcodes (open/run/write/delete must never be accepted; 4..255 rejected)
+    let bad_op: [u8; 4] = ['B', 'S', 1u8, 4u8]
     assert try { let _ = decode_request_payload(bad_op)?; false } catch { ProtoError.BadOpcode { .. } => true, _ => false }
+    let bad_op_hi: [u8; 4] = ['B', 'S', 1u8, 255u8]
+    assert try { let _ = decode_request_payload(bad_op_hi)?; false } catch { ProtoError.BadOpcode { .. } => true, _ => false }
+    let bad_op_zero: [u8; 4] = ['B', 'S', 1u8, 0u8]
+    assert try { let _ = decode_request_payload(bad_op_zero)?; false } catch { ProtoError.BadOpcode { .. } => true, _ => false }
 
     // Trailing bytes on Status
     let trail: [u8; 5] = ['B', 'S', 1u8, OP_STATUS, 0u8]
@@ -103,4 +107,79 @@ test "protocol rejects malformed, oversized, unknown opcode, bad utf8, and trail
     // Half-sent Search body
     let half: [u8; 8] = ['B', 'S', 1u8, OP_SEARCH, 10u8, 5u8, 0u8, 'a']
     assert try { let _ = decode_request_payload(half)?; false } catch { ProtoError.Truncated => true, _ => false }
+}
+
+test "recent request and response round-trip, cap clamping, truncated, and trailing bytes" {
+    // Round-trip + upper cap clamp
+    let frame = encode_request(.Recent { limit: 200u8 })?
+    let plen = decode_frame_len(frame.view_of()[0..4], MAX_REQ_BYTES)?
+    assert plen == 5u32
+    match decode_request_payload(frame.view_of()[4..(4 + plen.to_u64())])? {
+        .Recent { limit } => assert limit == MAX_RESULTS
+        _ => assert false
+    }
+
+    // Zero limit clamps to MAX_RESULTS on decode too
+    let zero_lim: [u8; 5] = ['B', 'S', 1u8, OP_RECENT, 0u8]
+    match decode_request_payload(zero_lim)? {
+        .Recent { limit } => assert limit == MAX_RESULTS
+        _ => assert false
+    }
+
+    // Truncated Recent request
+    let short_req: [u8; 4] = ['B', 'S', 1u8, OP_RECENT]
+    assert try { let _ = decode_request_payload(short_req)?; false } catch { ProtoError.Truncated => true, _ => false }
+
+    // Trailing bytes on Recent request
+    let trail_req: [u8; 6] = ['B', 'S', 1u8, OP_RECENT, 9u8, 0u8]
+    assert try { let _ = decode_request_payload(trail_req)?; false } catch { ProtoError.TrailingBytes => true, _ => false }
+
+    // Encode + decode RecentResp with 2 items
+    let items: Vec<RecentItem> = Vec.new<RecentItem>()
+    items.push(RecentItem { timestamp_unix: 1735689600u64, is_dir: false, path: r"C:\Users\me\notes.md" })
+    items.push(RecentItem { timestamp_unix: 1735689500u64, is_dir: true, path: r"C:\Users\me\Downloads" })
+    let rframe = encode_recent_resp(RecentResp { items })
+    let rlen = decode_frame_len(rframe.view_of()[0..4], MAX_RESP_BYTES)?
+    match decode_response_payload(rframe.view_of()[4..(4 + rlen.to_u64())])? {
+        .Recent { result } => {
+            assert result.items.len() == 2u64
+            assert result.items[0].timestamp_unix == 1735689600u64
+            assert !result.items[0].is_dir
+            assert result.items[0].path == r"C:\Users\me\notes.md"
+            assert result.items[1].timestamp_unix == 1735689500u64
+            assert result.items[1].is_dir
+            assert result.items[1].path == r"C:\Users\me\Downloads"
+        }
+        _ => assert false
+    }
+
+    // Response cap clamps emitted items to MAX_RESULTS (20)
+    let many: Vec<RecentItem> = Vec.new<RecentItem>()
+    let i: u64 = 0u64
+    while i < 25u64 {
+        many.push(RecentItem { timestamp_unix: 1700000000u64 + i, is_dir: false, path: r"C:\a.txt" })
+        i += 1u64
+    }
+    let mframe = encode_recent_resp(RecentResp { items: many })
+    let mlen = decode_frame_len(mframe.view_of()[0..4], MAX_RESP_BYTES)?
+    match decode_response_payload(mframe.view_of()[4..(4 + mlen.to_u64())])? {
+        .Recent { result } => assert result.items.len() == MAX_RESULTS.to_u64()
+        _ => assert false
+    }
+
+    // Truncated Recent response payload
+    let short_resp: [u8; 4] = ['B', 'S', 1u8, RESP_RECENT]
+    assert try { let _ = decode_response_payload(short_resp)?; false } catch { ProtoError.Truncated => true, _ => false }
+
+    // Truncated Recent item entry
+    let half_item: [u8; 10] = ['B', 'S', 1u8, RESP_RECENT, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert try { let _ = decode_response_payload(half_item)?; false } catch { ProtoError.Truncated => true, _ => false }
+
+    // Trailing bytes on Recent response
+    let trail_resp: [u8; 6] = ['B', 'S', 1u8, RESP_RECENT, 0u8, 0xAAu8]
+    assert try { let _ = decode_response_payload(trail_resp)?; false } catch { ProtoError.TrailingBytes => true, _ => false }
+
+    // Count > MAX_RESULTS rejected
+    let bad_cnt: [u8; 5] = ['B', 'S', 1u8, RESP_RECENT, 21u8]
+    assert try { let _ = decode_response_payload(bad_cnt)?; false } catch { ProtoError.Oversized => true, _ => false }
 }

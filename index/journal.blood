@@ -467,11 +467,15 @@ pub fn Index.compact(mut idx: Index) {
     let base_end = idx.base_frn_count
     if base_end > old_n { base_end = old_n }
 
+    // Build keep mask (always drops FLAG_DELETED; when !idx.index_junk, also drops TIER_JUNK
+    // while keeping ancestor directories required by kept entries such as TIER_WINSXS_EXE).
+    let keep = build_keep_mask(idx)
+
     // Collect live delta indices (usually small) and sort them by low 48-bit MFT index.
     let delta_live: Vec<u32> = Vec.with_capacity<u32>(old_n - base_end)
     let di = base_end
     while di < old_n {
-        if !idx.entries[di].is_deleted() {
+        if keep[di] == 1u8 {
             delta_live.push(di.to_u32())
         }
         di += 1u64
@@ -494,7 +498,7 @@ pub fn Index.compact(mut idx: Index) {
     let dj: u64 = 0u64
     let dlen = delta_live.len()
     while bi < base_end || dj < dlen {
-        while bi < base_end && idx.entries[bi].is_deleted() {
+        while bi < base_end && keep[bi] == 0u8 {
             bi += 1u64
         }
         let pick_base = false

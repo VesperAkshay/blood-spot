@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -33,8 +33,10 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag -replace '^v', '' -replace '-.*$', ''
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Packaging release: $tag"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Packaging release: $tag (version $ver)"
 
       - name: Cache Blood v0.0.28 toolchain
         id: cache-blood
@@ -86,11 +88,32 @@ jobs:
           blood build pipe_cli --release -o dist\pipe_cli.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package release archive & SHA-256 manifest
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install innosetup -y --no-progress
+
+      - name: Package installer, portable archive & SHA-256 manifest
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+
+          # Compile one-click Inno Setup installer.
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source
+          }
+          & $iscc "/DMyAppTag=$tag" "/DMyAppVersion=$ver" "packaging\installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupExe = "BloodSpotlight-Setup-$tag-win-x64.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer output not found: $setupExe"
+          }
+
+          # Package portable zip archive.
           $stage = "release-stage\BloodSpotlight-$tag-win-x64"
           New-Item -ItemType Directory -Path "$stage\dist" -Force | Out-Null
           Copy-Item dist\indexer.exe, dist\spotlight.exe, dist\pipe_cli.exe -Destination "$stage\dist\"
@@ -100,7 +123,7 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
 
           $sums = @()
-          foreach ($f in @($zipPath, "dist\indexer.exe", "dist\spotlight.exe", "dist\pipe_cli.exe")) {
+          foreach ($f in @($setupExe, $zipPath, "dist\indexer.exe", "dist\spotlight.exe", "dist\pipe_cli.exe")) {
             $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
             $sums += "$h  $(Split-Path -Leaf $f)"
           }
@@ -114,11 +137,13 @@ jobs:
           name: Blood Spotlight ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           body: |
-            Native Windows 10/11 (x86-64) floating file search bar built in pinned **Blood `0.0.28`**.
+            Native Windows 10/11 (x86-64) floating file search bar built in pinned **Blood `0.0.28`** (zero external dependencies).
 
-            - **Install (Admin PowerShell):** extract the archive and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$env:USERNAME" -Drive C`
-            - **Note:** Binaries are unsigned in `v0.1.0`; verify against `SHA256SUMS.txt`.
+            - **One-click installer:** download and run `BloodSpotlight-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe`.
+            - **Portable zip (Admin PowerShell):** extract `BloodSpotlight-${{ steps.meta.outputs.tag }}-win-x64.zip` and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$env:USERNAME" -Drive C`.
+            - **Note:** Binaries are unsigned in `${{ steps.meta.outputs.tag }}` (SmartScreen may prompt on first run); verify against `SHA256SUMS.txt`.
             - See [CHANGELOG.md](https://github.com/VesperAkshay/blood-spot/blob/main/CHANGELOG.md) for full details.
           files: |
+            BloodSpotlight-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe
             BloodSpotlight-${{ steps.meta.outputs.tag }}-win-x64.zip
             SHA256SUMS.txt

@@ -1,0 +1,370 @@
+/// Learned launch ranking (frecency) with bounded LRU history and atomic TSV persistence.
+/// Pure Blood logic except for thin Win32 atomic save (`WinFile` + `move_file_replace`).
+namespace spotlight
+
+pub const MAX_HISTORY: u64 = 500u64
+pub const SEC_PER_DAY: u64 = 86_400u64
+pub const FILETIME_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000u64
+
+pub const BOOST_DAY: i32 = 280
+pub const BOOST_WEEK: i32 = 180
+pub const BOOST_MONTH: i32 = 90
+pub const BOOST_OLD: i32 = 30
+pub const BOOST_QUERY_AFFINITY: i32 = 450
+
+pub struct HistoryEntry {
+    pub path: str
+    pub count: u32
+    pub last_opened_unix: u64
+    pub last_query: str
+}
+
+pub struct LaunchHistory {
+    pub entries: Vec<HistoryEntry>
+}
+
+pub fn LaunchHistory.new() -> LaunchHistory {
+    LaunchHistory { entries: Vec.new<HistoryEntry>() }
+}
+
+pub fn LaunchHistory.len(h: LaunchHistory) -> u64 {
+    h.entries.len()
+}
+
+/// Returns current UTC Unix timestamp in seconds (0 on non-Windows or error).
+pub fn now_unix_secs() -> u64 needs { win32.Shell32 } {
+    let ft = win32.system_time_100ns()
+    if ft <= FILETIME_UNIX_EPOCH_100NS {
+        return 0u64
+    }
+    (ft - FILETIME_UNIX_EPOCH_100NS) / 10_000_000u64
+}
+
+/// Replaces `\t`, `\r`, `\n` with spaces so TSV rows can never be corrupted.
+pub fn sanitize_tsv_field(s: str) -> str {
+    let needs_clean = false
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '\t' || b == '\r' || b == '\n' {
+            needs_clean = true
+            break
+        }
+        i += 1u64
+    }
+    if !needs_clean {
+        return s.clone()
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let j: u64 = 0u64
+    while j < n {
+        let b = s.byte(j)
+        if b == '\t' || b == '\r' || b == '\n' {
+            out.push(' ')
+        } else {
+            out.push(b)
+        }
+        j += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn parent_dir_of(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == '\\' || path.byte(i) == '/' {
+            if i <= 2u64 {
+                return path[0u64..(i + 1u64)].clone()
+            }
+            return path[0u64..i].clone()
+        }
+    }
+    ""
+}
+
+priv fn find_byte(s: str, start: u64, target: u8) -> Option<u64> {
+    let i = start
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == target {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_entry_idx(h: LaunchHistory, path_lo: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < h.entries.len() {
+        if std.text.ascii_lower_str(h.entries[i].path) == path_lo {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_lru_victim(h: LaunchHistory) -> u64 {
+    let victim: u64 = 0u64
+    let i: u64 = 1u64
+    while i < h.entries.len() {
+        let cur = h.entries[i]
+        let best = h.entries[victim]
+        if cur.last_opened_unix < best.last_opened_unix
+            || (cur.last_opened_unix == best.last_opened_unix && cur.count < best.count)
+        {
+            victim = i
+        }
+        i += 1u64
+    }
+    victim
+}
+
+priv fn evict_to_cap(mut h: LaunchHistory) {
+    while h.entries.len() > MAX_HISTORY {
+        let v = find_lru_victim(h)
+        try {
+            let _ = h.entries.remove(v)?
+        } catch {
+            std.NotFound { .. } => break
+        }
+    }
+}
+
+/// Records a launch event, updating count/timestamp/query affinity and enforcing `MAX_HISTORY`.
+/// Preserves prior `last_query` when `query` is empty (e.g. launching from the empty-bar RECENT list).
+pub fn LaunchHistory.record(mut h: LaunchHistory, path: str, query: str, now_unix: u64) {
+    let clean_path = sanitize_tsv_field(path)
+    if clean_path.len() == 0u64 {
+        return
+    }
+    let clean_q = sanitize_tsv_field(query).trim().clone()
+    let path_lo = std.text.ascii_lower_str(clean_path)
+    match find_entry_idx(h, path_lo) {
+        .Some(idx) => {
+            let prev = h.entries[idx]
+            let next_count = if prev.count < 0xFFFF_FFFFu32 { prev.count + 1u32 } else { prev.count }
+            let next_q = if clean_q.len() > 0u64 { clean_q } else { prev.last_query.clone() }
+            let next_ts = if now_unix >= prev.last_opened_unix { now_unix } else { prev.last_opened_unix }
+            h.entries[idx] = HistoryEntry {
+                path: clean_path
+                count: next_count
+                last_opened_unix: next_ts
+                last_query: next_q
+            }
+        }
+        .None => {
+            while h.entries.len() >= MAX_HISTORY {
+                let v = find_lru_victim(h)
+                try {
+                    let _ = h.entries.remove(v)?
+                } catch {
+                    std.NotFound { .. } => break
+                }
+            }
+            h.entries.push(HistoryEntry {
+                path: clean_path
+                count: 1u32
+                last_opened_unix: now_unix
+                last_query: clean_q
+            })
+        }
+    }
+}
+
+/// Computes frecency + exact-query affinity boost for ranking a candidate row.
+/// Recency decay (`<=1d`: 280, `<=7d`: 180, `<=30d`: 90, older: 30) is scaled by
+/// capped count (`1.0x` at count=1 up to `2.0x` at count>=11), plus `+450` when the
+/// non-empty `query` matches `last_query` case-insensitively.
+pub fn LaunchHistory.history_boost(h: LaunchHistory, path: str, query: str, now_unix: u64) -> i32 {
+    if path.len() == 0u64 || h.entries.len() == 0u64 {
+        return 0
+    }
+    let path_lo = std.text.ascii_lower_str(path)
+    let idx = match find_entry_idx(h, path_lo) {
+        .Some(i) => i
+        .None => return 0
+    }
+    let e = h.entries[idx]
+    let age_secs: u64 = if now_unix > e.last_opened_unix { now_unix - e.last_opened_unix } else { 0u64 }
+    let base: i32 = if age_secs <= SEC_PER_DAY {
+        BOOST_DAY
+    } else if age_secs <= 7u64 * SEC_PER_DAY {
+        BOOST_WEEK
+    } else if age_secs <= 30u64 * SEC_PER_DAY {
+        BOOST_MONTH
+    } else {
+        BOOST_OLD
+    }
+
+    // Scale gently by capped count: c=1 -> 1.0x, c=2 -> 1.1x, ..., c>=11 -> 2.0x.
+    let c_eff: i32 = if e.count <= 1u32 {
+        0
+    } else if e.count >= 11u32 {
+        10
+    } else {
+        (e.count - 1u32).to_i32()
+    }
+    let score: i32 = (base * (10 + c_eff)) / 10
+
+    let q_lo = std.text.ascii_lower_str(sanitize_tsv_field(query).trim())
+    let lq_lo = std.text.ascii_lower_str(e.last_query.trim())
+    if q_lo.len() > 0u64 && lq_lo.len() > 0u64 && q_lo == lq_lo {
+        score += BOOST_QUERY_AFFINITY
+    }
+    score
+}
+
+/// Convenience alias for `history_boost`.
+pub fn LaunchHistory.boost(h: LaunchHistory, path: str, query: str, now_unix: u64) -> i32 {
+    h.history_boost(path, query, now_unix)
+}
+
+/// Serializes launch history as sanitized TSV: `count\tlast_opened_unix\tlast_query\tpath\n`.
+pub fn LaunchHistory.to_tsv(h: LaunchHistory) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(h.entries.len() * 64u64)
+    let i: u64 = 0u64
+    while i < h.entries.len() {
+        let e = h.entries[i]
+        let clean_q = sanitize_tsv_field(e.last_query)
+        let clean_p = sanitize_tsv_field(e.path)
+        if clean_p.len() > 0u64 {
+            let line = "${e.count}\t${e.last_opened_unix}\t$clean_q\t$clean_p\n"
+            out.push_bytes(line)
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Parses sanitized TSV history, ignoring blank or malformed lines and capping at `MAX_HISTORY`.
+pub fn LaunchHistory.from_tsv(text: str) -> LaunchHistory {
+    let h = LaunchHistory.new()
+    let lines = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let raw = lines[i]
+        let line_end = raw.len()
+        while line_end > 0u64 && raw.byte(line_end - 1u64) == '\r' {
+            line_end -= 1u64
+        }
+        if line_end == 0u64 {
+            i += 1u64
+            continue
+        }
+        let line = raw[0u64..line_end].clone()
+        let t1 = match find_byte(line, 0u64, '\t') { .Some(p) => p, .None => { i += 1u64; continue } }
+        let t2 = match find_byte(line, t1 + 1u64, '\t') { .Some(p) => p, .None => { i += 1u64; continue } }
+        let t3 = match find_byte(line, t2 + 1u64, '\t') { .Some(p) => p, .None => { i += 1u64; continue } }
+        // Reject lines with extra tabs in the path column.
+        if find_byte(line, t3 + 1u64, '\t') is .Some(_) {
+            i += 1u64
+            continue
+        }
+        let count_s = line[0u64..t1].clone()
+        let ts_s = line[(t1 + 1u64)..t2].clone()
+        let q_s = line[(t2 + 1u64)..t3].clone()
+        let path_s = line[(t3 + 1u64)..line.len()].clone()
+        if count_s.len() == 0u64 || ts_s.len() == 0u64 || path_s.len() == 0u64 {
+            i += 1u64
+            continue
+        }
+        let count_u64 = try { std.num.parse_u64(count_s)? } catch { _ => { i += 1u64; continue } }
+        if count_u64 == 0u64 || count_u64 > 0xFFFF_FFFFu64 {
+            i += 1u64
+            continue
+        }
+        let ts_u64 = try { std.num.parse_u64(ts_s)? } catch { _ => { i += 1u64; continue } }
+        let path_lo = std.text.ascii_lower_str(path_s)
+        let clean_q = sanitize_tsv_field(q_s).trim().clone()
+        match find_entry_idx(h, path_lo) {
+            .Some(idx) => {
+                let prev = h.entries[idx]
+                if ts_u64 >= prev.last_opened_unix {
+                    let keep_q = if clean_q.len() > 0u64 { clean_q } else { prev.last_query.clone() }
+                    h.entries[idx] = HistoryEntry {
+                        path: path_s.clone()
+                        count: count_u64.to_u32()
+                        last_opened_unix: ts_u64
+                        last_query: keep_q
+                    }
+                }
+            }
+            .None => {
+                h.entries.push(HistoryEntry {
+                    path: path_s.clone()
+                    count: count_u64.to_u32()
+                    last_opened_unix: ts_u64
+                    last_query: clean_q
+                })
+            }
+        }
+        i += 1u64
+    }
+    evict_to_cap(mut h)
+    h
+}
+
+/// Default history file path under `%APPDATA%`.
+pub fn history_file_path(appdata: str) -> str {
+    "$appdata\\BloodSpotlight\\history.tsv"
+}
+
+/// Loads `history.tsv`, returning an empty `LaunchHistory` if missing or unreadable.
+pub fn load_history(path: str) -> LaunchHistory needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return LaunchHistory.new()
+    }
+    let txt = try { std.sys.Fs.read_text(path)? } catch { _ => return LaunchHistory.new() }
+    LaunchHistory.from_tsv(txt)
+}
+
+/// Atomically writes `history.tsv` via temp file + `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`.
+pub fn save_history_atomic(h: LaunchHistory, path: str) -> bool needs { win32.Kernel32, win32.PipeWin32, win32.CacheFsWin32 } {
+    if path.len() == 0u64 {
+        return false
+    }
+    let dir = parent_dir_of(path)
+    if dir.len() > 0u64 {
+        win32.ensure_dir_w(dir)
+    }
+    let tmp_path = "$path.tmp"
+    let fh = match win32.WinFile.open_write(tmp_path) {
+        .Some(f) => f
+        .None => return false
+    }
+    let data = h.to_tsv()
+    let ok = true
+    if data.len() > 0u64 {
+        let raw = std.bytes.of_str(data)
+        ok = fh.write_all(raw.view_of())
+    }
+    fh.close()
+    if !ok {
+        return false
+    }
+    win32.move_file_replace(tmp_path, path)
+}
+
+/// Reads `learn_history=false|0|no` from config text (defaults to `true`).
+pub fn read_learn_history_from_config(text: str) -> bool {
+    let enabled = true
+    let lines = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("learn_history=") {
+            let val = std.text.ascii_lower_str(line[14u64..line.len()].trim())
+            if val == "false" || val == "0" || val == "no" {
+                enabled = false
+            } else if val == "true" || val == "1" || val == "yes" {
+                enabled = true
+            }
+        }
+        i += 1u64
+    }
+    enabled
+}

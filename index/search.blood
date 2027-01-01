@@ -12,18 +12,18 @@ pub struct SearchHit {
 
 @inline
 @overflow(wrap)
-priv fn ascii_lower(b: u8) -> u8 {
+fn ascii_lower(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
 
 @inline
 @overflow(wrap)
-priv fn ascii_upper_of_lower(b: u8) -> u8 {
+fn ascii_upper_of_lower(b: u8) -> u8 {
     if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
 }
 
 @inline
-priv fn is_boundary_byte(b: u8) -> bool {
+fn is_boundary_byte(b: u8) -> bool {
     b == '_' || b == '-' || b == '.' || b == ' ' || b == '(' || b == '['
 }
 
@@ -115,7 +115,7 @@ pub fn path_context_score(path: str) -> i32 {
 /// - `TIER_*` pushes WinSxS, caches, `$Recycle.Bin`, and temp folders down BEFORE picking top-N!
 @inline
 @overflow(wrap)
-priv fn score_match(hay: [u8], start: u64, end: u64, match_off: u64, qlen: u64, flags: u16) -> i32 {
+fn score_match(hay: [u8], start: u64, end: u64, match_off: u64, qlen: u64, flags: u16) -> i32 {
     let hlen = end - start
     let is_dir = (flags & FLAG_DIR) != 0u16
     let is_app = (flags & FLAG_APP_OR_LNK) != 0u16
@@ -154,7 +154,7 @@ priv fn score_match(hay: [u8], start: u64, end: u64, match_off: u64, qlen: u64, 
 
 /// Inserts a hit into a sorted descending top-`limit` buffer (`SearchHit`), evicting the weakest.
 @overflow(wrap)
-priv fn insert_top_hit(mut hits: Vec<SearchHit>, limit: u64, hit: SearchHit) {
+fn insert_top_hit(mut hits: Vec<SearchHit>, limit: u64, hit: SearchHit) {
     let n = hits.len()
     if n >= limit {
         let last = hits[n - 1u64]
@@ -192,7 +192,7 @@ pub fn lowercase_query(query: str) -> Vec<u8> {
 /// Checks bytes `1..last_off` of a candidate match inside `hay[cand..cand+qlen]`.
 @inline
 @overflow(wrap)
-priv fn match_middle(hay: [u8], cand: u64, q_lower: [u8], last_off: u64) -> bool {
+fn match_middle(hay: [u8], cand: u64, q_lower: [u8], last_off: u64) -> bool {
     let k: u64 = 1u64
     while k < last_off {
         if ascii_lower(hay[cand + k]) != q_lower[k] {
@@ -231,6 +231,7 @@ priv fn eval_candidate(
     qlen: u64,
     last_off: u64,
     skip_mask: u16,
+    skip_junk: bool,
     limit: u64,
     mut cur_i: u64,
     mut last_hit_i: u64,
@@ -253,6 +254,7 @@ priv fn eval_candidate(
     if cur_i == last_hit_i { return }
     let e = ents[cur_i]
     if (e.flags & skip_mask) != 0u16 { return }
+    if skip_junk && e.tier() == TIER_JUNK { return }
     let start = e.name_off.to_u64()
     let end = start + e.name_len.to_u64()
     if cand < start || cand + qlen > end { return }
@@ -314,6 +316,7 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
     } else {
         FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL | FLAG_OTHER_USER
     }
+    let skip_junk = !idx.index_junk
 
     let matches: u64 = 0u64
     let cur_i: u64 = 1u64
@@ -341,7 +344,7 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
                     m = m & (m - 1u32)
                     let cand = pos + bit.to_u64()
                     eval_candidate(
-                        hay, ents, n, scan_end, cand, q_slice, qlen, last_off, skip_mask, limit,
+                        hay, ents, n, scan_end, cand, q_slice, qlen, last_off, skip_mask, skip_junk, limit,
                         mut cur_i, mut last_hit_i, mut matches, mut hits,
                     )
                 }
@@ -356,7 +359,7 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
                 let bl = hay[pos + last_off]
                 if bl == qlast || bl == qlast_up {
                     eval_candidate(
-                        hay, ents, n, scan_end, pos, q_slice, qlen, last_off, skip_mask, limit,
+                        hay, ents, n, scan_end, pos, q_slice, qlen, last_off, skip_mask, skip_junk, limit,
                         mut cur_i, mut last_hit_i, mut matches, mut hits,
                     )
                 }
@@ -378,6 +381,7 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
         if ei_u64 >= ents.len() { continue }
         let e = ents[ei_u64]
         if (e.flags & skip_mask) != 0u16 { continue }
+        if skip_junk && e.tier() == TIER_JUNK { continue }
         let start = e.name_off.to_u64()
         // Only check once at its current offset (avoid double-counting entries renamed multiple times).
         if start < scan_end { continue }
@@ -416,4 +420,78 @@ pub fn Index.search(idx: Index, query: str, limit: u64) -> (Vec<SearchHit>, u64)
 /// Returns `(top_hits, total_match_count)`.
 pub fn Index.search_top20(idx: Index, query: str) -> (Vec<SearchHit>, u64) {
     idx.search(query, 20u64)
+}
+
+/// Incremental prefix narrowing cache for fast as-you-type search.
+/// Stores at most `SEARCH_CACHE_CAP` matching `entry_idx` values (50,000 * 4 B ≈ 200 KB).
+pub const SEARCH_CACHE_CAP: u64 = 50_000u64
+
+pub struct SearchCache {
+    pub valid: bool
+    pub overflowed: bool
+    pub used_last: bool
+    pub query_key: str
+    pub case_sensitive: bool
+    pub filter_kind: u8
+    pub ext_filter: str
+    pub filter_sig: str
+    pub index_junk: bool
+    pub show_other_users: bool
+    pub compactions: u64
+    pub tail_len: u64
+    pub deleted_count: u64
+    pub entries: Vec<u32>
+}
+
+pub fn SearchCache.new() -> SearchCache {
+    SearchCache {
+        valid: false
+        overflowed: false
+        used_last: false
+        query_key: ""
+        case_sensitive: false
+        filter_kind: 0u8
+        ext_filter: ""
+        filter_sig: ""
+        index_junk: true
+        show_other_users: false
+        compactions: 0u64
+        tail_len: 0u64
+        deleted_count: 0u64
+        entries: Vec.new<u32>()
+    }
+}
+
+pub fn SearchCache.clear(mut sc: SearchCache) {
+    sc.valid = false
+    sc.overflowed = false
+    sc.used_last = false
+    sc.query_key = ""
+    sc.ext_filter = ""
+    sc.filter_sig = ""
+    sc.entries.clear()
+}
+
+pub fn SearchCache.len(sc: SearchCache) -> u64 {
+    sc.entries.len()
+}
+
+/// Returns true iff `sc` can safely narrow `new_key` under the same index snapshot and filters.
+pub fn SearchCache.can_narrow(
+    sc: SearchCache,
+    idx: Index,
+    new_key: str,
+    case_sensitive: bool,
+    filter_kind: u8,
+    ext_filter: str,
+    filter_sig: str,
+) -> bool {
+    if !sc.valid || sc.overflowed { return false }
+    if sc.query_key.len() == 0u64 || new_key.len() <= sc.query_key.len() { return false }
+    if sc.case_sensitive != case_sensitive || sc.filter_kind != filter_kind { return false }
+    if sc.index_junk != idx.index_junk || sc.show_other_users != idx.show_other_users { return false }
+    if sc.compactions != idx.compactions { return false }
+    if sc.tail_len != idx.tail_entry_idxs.len() || sc.deleted_count != idx.deleted_count { return false }
+    if sc.ext_filter != ext_filter || sc.filter_sig != filter_sig { return false }
+    new_key.contains(sc.query_key)
 }

@@ -4,6 +4,28 @@ All notable changes to **Blood Spotlight** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-31
+
+### Added
+- **Pure-Blood Native Win32 GDI UI** (`win32/gdi_ui.blood`, `spotlight/editor.blood`): removed `pkg/ui` and D3D12 completely (`0` external dependencies, `0` GPU DLLs, `24` loaded modules, `0.64 MB` binary). Hidden idle `PrivateWS` dropped **`96.8 MB` → `1.25–1.95 MB`** (**-98.7%**), combined idle **`54.7 MB`** (**6.7× lighter** than Everything + Flow Launcher's `369 MB`).
+- **Phase A — Speed & Memory:**
+  - `index_junk=false` default (opt-in via `config.txt` or `--index-junk`), dropping `TIER_JUNK` while keeping `TIER_WINSXS_EXE` (`index.bin` **`78.0 MB` → `51.4 MB`**, `indexer.exe` `PrivateWS` **`75.6 MB` → `52.8 MB`**).
+  - `CACHE_VERSION = 2` with `index_junk` header flag validation.
+  - `SearchCache` incremental narrowing (`50,000`-entry cap ≈ `200 KB`): `expl` **`1.09 ms`**, `explo` **`0.19 ms`**, `explorer` **`0.41 ms`**.
+- **Phase B — Everything-Grade Query Engine (`index/query.blood`):**
+  - Multi-term AND (`windows explorer`), `!exclude` (`chrome !dll !browser`), `"quoted phrase"`, `ext:pdf` / `*.pdf`, `folder:` / `file:`, `path:` / `\`, and `case:`.
+  - Smart `-400` noise extension penalty (`.dll`, `.pyd`, `.sys`, `.browser`, `.mui`, `.cat`, `.pak`, `.dat`, `.etl` unless explicitly requested).
+  - Unicode case-insensitive fallback (`café` ↔ `CAFÉ`) keeping ASCII `u8x32` SIMD fast path untouched.
+  - Bounded Damerau-Levenshtein typo tolerance (`chrme` → `chrome.exe`) triggered only when normal search returns `< 5` hits.
+  - `USN_REASON_HARD_LINK_CHANGE` constant & exclusion test (`win32/ntfs.blood`).
+- **Phase C — Daily Driver & One-Click Packaging:**
+  - Learned frecency ranking (`spotlight/history.blood`, `%APPDATA%\BloodSpotlight\history.tsv`, 500-entry LRU, recency decay + `+450` query affinity, `learn_history=true` default).
+  - Recent files on empty bar (`index/recent.blood` `RecentRing`, `< 5 KB` RAM, atomic `recent.bin`, strict read-only `OP_RECENT = 3` IPC opcode, `pipe_cli recent`, crisp `RECENT` patina header + relative ages).
+  - Inno Setup 6 one-click installer (`packaging/installer.iss`), `winget` `1.9.0` manifest templates (`packaging/winget/`), updated `release.yml`, and upfront `README.md` trust block.
+
+### Fixed
+- Filtered Blood Spotlight's own `C:\ProgramData\BloodSpotlight\` cache files out of `RecentRing`.
+
 ## [0.1.0] - 2026-12-31
 
 First public MVP release of Blood Spotlight — a native Windows 10/11 (x86-64) floating file search bar built in pinned **Blood `0.0.28`**.

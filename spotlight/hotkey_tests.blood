@@ -1,17 +1,17 @@
 namespace spotlight
 
-test "parse_hotkey maps Windows modifiers to shell_win.c ui.Mods" {
+test "parse_hotkey maps Windows modifiers to Win32 RegisterHotKey MOD bits" {
     let .Some(alt_sp) = parse_hotkey("Alt+Space") else { assert false; return }
     assert alt_sp.vk == 0x20u32
-    assert alt_sp.mods.opt && !alt_sp.mods.cmd && !alt_sp.mods.ctrl && !alt_sp.mods.shift
+    assert alt_sp.mods == win32.MOD_ALT
 
     let .Some(win_alt_sp) = parse_hotkey("Win+Alt+Space") else { assert false; return }
     assert win_alt_sp.vk == 0x20u32
-    assert win_alt_sp.mods.ctrl && win_alt_sp.mods.opt && !win_alt_sp.mods.cmd
+    assert win_alt_sp.mods == (win32.MOD_WIN | win32.MOD_ALT)
 
     let .Some(ctrl_alt_k) = parse_hotkey("Ctrl+Alt+K") else { assert false; return }
     assert ctrl_alt_k.vk == 0x4Bu32
-    assert ctrl_alt_k.mods.cmd && ctrl_alt_k.mods.opt && !ctrl_alt_k.mods.ctrl
+    assert ctrl_alt_k.mods == (win32.MOD_CONTROL | win32.MOD_ALT)
 
     assert parse_hotkey("Space") is .None
     assert parse_hotkey("") is .None
@@ -19,7 +19,6 @@ test "parse_hotkey maps Windows modifiers to shell_win.c ui.Mods" {
 
 test "read_hotkey_from_config extracts value and skips comments" {
     let cfg = "# comment\nhotkey = Win+Alt+Space\n"
-    // Strict key= format without space before '='
     assert read_hotkey_from_config(cfg) is .None
     let cfg2 = "# Blood Spotlight config\nhotkey=Win+Alt+Space\n"
     match read_hotkey_from_config(cfg2) {

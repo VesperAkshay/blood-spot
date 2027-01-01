@@ -1,37 +1,19 @@
-/// Blood Spotlight — non-elevated floating Windows search bar.
-/// - Queries the elevated indexer over a user-SID-only named pipe on a dedicated background thread.
-/// - Drops stale responses (`gen < current_gen`) so typing never stutters.
+/// Blood Spotlight — native Win32 GDI floating Windows search bar (ZERO D3D12, ZERO pkg/ui).
+/// - Queries the elevated indexer over a user-SID-only named pipe on a background thread.
+/// - Drops stale responses (`gen != current_gen`) so typing never stutters.
+/// - Loads real Win32 shell `HICON` handles off the UI thread (capped 60-slot LRU cache).
 /// - Opens files/folders via `ShellExecuteW` and reveals via `SHOpenFolderAndSelectItems`
 ///   directly from this non-elevated process (never builds a command string).
-/// - Keeps the `ui.Window` hidden with `set_visible(false)` (verified 6.9 ms show, zero leak,
-///   ~88 MB PrivateWS + ~74 MB indexer = ~163 MB total idle, well under 200 MB).
+/// - Renders the finalized `ferric.tech` IRN/PPR design with ClearType text & sharp 0px edges.
 namespace spotlight
 
-priv const PANEL_W: f32 = 700.0
+priv const PANEL_W_LOG: i32 = 700
 priv const MAX_SHOW_ROWS: u64 = 20u64
-
-pub enum Msg {
-    None
-    QueryChanged { value: str }
-    FocusSearch
-    MoveSel { delta: i32 }
-    Activate { reveal: bool }
-    ActivateAt { idx: u64 }
-    Hide
-    Quit
-}
-
-priv fn set_query(move value: str) -> Msg {
-    .QueryChanged { value: move value }
-}
-
-priv fn search_field_id() -> ui.Id {
-    ui.key("root").child("search_box").child("search")
-}
 
 struct WorkerReq {
     gen: u64
     query: str
+    is_recent: bool
     stop: bool
 }
 
@@ -40,6 +22,7 @@ struct ResultRow {
     is_dir: bool
     is_builtin: bool
     icon_slot: u32
+    timestamp_unix: u64
     path: str
     name: str
     parent: str
@@ -55,8 +38,120 @@ struct IconReq {
 
 struct IconResp {
     key: str
-    ok: bool
-    pixels: Vec<u8>
+    hicon: u64
+}
+
+enum WorkerResp {
+    Connected { ready: bool, files: u64, dirs: u64 }
+    Disconnected { reason: str }
+    SearchDone { gen: u64, total: u64, search_us: u32, rows: Vec<ResultRow> }
+    RecentDone { gen: u64, rows: Vec<ResultRow> }
+}
+
+struct Fonts {
+    prompt: win32.GdiFont
+    search: win32.GdiFont
+    name: win32.GdiFont
+    path: win32.GdiFont
+    chip: win32.GdiFont
+    sys: win32.GdiFont
+    badge: win32.GdiFont
+    foot: win32.GdiFont
+}
+
+priv fn scale_px(logical: i32, dpi: u32) -> i32 {
+    (logical * dpi.to_i32() + 48) / 96
+}
+
+priv fn create_fonts(dpi: u32) -> Fonts needs { win32.GdiUiWin32 } {
+    Fonts {
+        prompt: win32.GdiFont.create("Consolas", scale_px(16, dpi), win32.FW_BOLD)
+        search: win32.GdiFont.create("Segoe UI", scale_px(21, dpi), win32.FW_MEDIUM)
+        name: win32.GdiFont.create("Segoe UI", scale_px(14, dpi), win32.FW_SEMIBOLD)
+        path: win32.GdiFont.create("Consolas", scale_px(11, dpi), win32.FW_REGULAR)
+        chip: win32.GdiFont.create("Consolas", scale_px(10, dpi), win32.FW_BOLD)
+        sys: win32.GdiFont.create("Consolas", scale_px(9, dpi), win32.FW_BOLD)
+        badge: win32.GdiFont.create("Consolas", scale_px(11, dpi), win32.FW_BOLD)
+        foot: win32.GdiFont.create("Consolas", scale_px(10, dpi), win32.FW_REGULAR)
+    }
+}
+
+priv fn destroy_fonts(move f: Fonts) needs { win32.IconWin32 } {
+    f.prompt.destroy()
+    f.search.destroy()
+    f.name.destroy()
+    f.path.destroy()
+    f.chip.destroy()
+    f.sys.destroy()
+    f.badge.destroy()
+    f.foot.destroy()
+}
+
+struct AppState {
+    theme: ThemeKind
+    editor: SearchEditor
+    query_gen: u64
+    selected: u64
+    visible: bool
+    connected: bool
+    indexing: bool
+    showing_recent: bool
+    now_unix: u64
+    status_text: str
+    active_hotkey: str
+    hotkey_note: str
+    last_search_us: u32
+    total_matches: u64
+    rows: Vec<ResultRow>
+    indexed_files: u64
+    indexed_dirs: u64
+    searching: bool
+    caret_on: bool
+}
+
+priv fn clone_result_row(r: ResultRow) -> ResultRow {
+    ResultRow {
+        score: r.score
+        is_dir: r.is_dir
+        is_builtin: r.is_builtin
+        icon_slot: r.icon_slot
+        timestamp_unix: r.timestamp_unix
+        path: r.path.clone()
+        name: r.name.clone()
+        parent: r.parent.clone()
+    }
+}
+
+priv fn apply_history_boost_and_sort(
+    mut rows: Vec<ResultRow>,
+    history: LaunchHistory,
+    query: str,
+    now_unix: u64,
+    enabled: bool,
+) {
+    if !enabled || history.len() == 0u64 || rows.len() <= 1u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < rows.len() {
+        let b = history.boost(rows[i].path, query, now_unix)
+        if b > 0 {
+            rows[i].score += b
+        }
+        i += 1u64
+    }
+    let k: u64 = 1u64
+    while k < rows.len() {
+        let j = k
+        while j > 0u64 && rows[j].score > rows[j - 1u64].score {
+            let cur = clone_result_row(rows[j])
+            let prev = clone_result_row(rows[j - 1u64])
+            rows[j] = prev
+            rows[j - 1u64] = cur
+            j -= 1u64
+        }
+        k += 1u64
+    }
 }
 
 priv fn merge_builtins_into_rows(query: str, fs_rows: Vec<ResultRow>) -> Vec<ResultRow> {
@@ -65,15 +160,7 @@ priv fn merge_builtins_into_rows(query: str, fs_rows: Vec<ResultRow>) -> Vec<Res
         let out: Vec<ResultRow> = Vec.with_capacity<ResultRow>(fs_rows.len())
         let k: u64 = 0u64
         while k < fs_rows.len() && k < MAX_SHOW_ROWS {
-            out.push(ResultRow {
-                score: fs_rows[k].score
-                is_dir: fs_rows[k].is_dir
-                is_builtin: fs_rows[k].is_builtin
-                icon_slot: fs_rows[k].icon_slot
-                path: fs_rows[k].path.clone()
-                name: fs_rows[k].name.clone()
-                parent: fs_rows[k].parent.clone()
-            })
+            out.push(clone_result_row(fs_rows[k]))
             k += 1u64
         }
         return out
@@ -96,59 +183,18 @@ priv fn merge_builtins_into_rows(query: str, fs_rows: Vec<ResultRow>) -> Vec<Res
                 is_dir: false
                 is_builtin: true
                 icon_slot: 0u32
+                timestamp_unix: 0u64
                 path: b.target.clone()
                 name: b.name.clone()
                 parent: b.subtitle.clone()
             })
             bi_i += 1u64
         } else {
-            let f = fs_rows[fi_i]
-            merged.push(ResultRow {
-                score: f.score
-                is_dir: f.is_dir
-                is_builtin: false
-                icon_slot: f.icon_slot
-                path: f.path.clone()
-                name: f.name.clone()
-                parent: f.parent.clone()
-            })
+            merged.push(clone_result_row(fs_rows[fi_i]))
             fi_i += 1u64
         }
     }
     merged
-}
-
-enum WorkerResp {
-    Connected { ready: bool, files: u64, dirs: u64 }
-    Disconnected { reason: str }
-    SearchDone { gen: u64, total: u64, search_us: u32, rows: Vec<ResultRow> }
-}
-
-struct AppState {
-    theme: ThemeKind
-    query: str
-    query_gen: u64
-    selected: u64
-    visible: bool
-    focused: bool
-    connected: bool
-    indexing: bool
-    status_text: str
-    active_hotkey: str
-    hotkey_note: str
-    last_search_us: u32
-    total_matches: u64
-    dropped_stale: u64
-    rows: Vec<ResultRow>
-    indexed_files: u64
-    indexed_dirs: u64
-    searching: bool
-    hotkey_toggles: u64
-    blur_hides: u64
-    want_query_send: bool
-    want_hide: bool
-    want_quit: bool
-    want_open_mode: u8
 }
 
 priv fn split_name_parent(path: str) -> (str, str) {
@@ -179,6 +225,17 @@ priv fn fmt_ms_us(us: u32) -> str {
     let frac = (us % 1000u32) / 10u32
     let pad = if frac < 10u32 { "0" } else { "" }
     "${whole}.${pad}${frac} ms"
+}
+
+priv fn fmt_upper_ascii(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn query_worker_check_status(out_tx: std.sync.Sink<WorkerResp>) -> bool needs { win32.Kernel32, win32.PipeWin32 } {
@@ -253,6 +310,7 @@ priv fn query_worker_search(gen: u64, query: str, out_tx: std.sync.Sink<WorkerRe
                     is_dir: it.is_dir
                     is_builtin: false
                     icon_slot: 0u32
+                    timestamp_unix: 0u64
                     path: it.path.clone()
                     name: nm
                     parent: par
@@ -279,298 +337,311 @@ priv fn query_worker_search(gen: u64, query: str, out_tx: std.sync.Sink<WorkerRe
     }
 }
 
-priv fn fmt_upper_ascii(s: str) -> str {
-    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        out.push(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
-        i += 1u64
+priv fn query_worker_recent(gen: u64, limit: u8, out_tx: std.sync.Sink<WorkerResp>) -> bool needs { win32.Kernel32, win32.PipeWin32 } {
+    let pc = try { win32.PipeClient.connect_verified(ipc.PIPE_NAME)? } catch {
+        win32.PipeError.ServerNotElevated => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer is not elevated — refusing connection" })
+            return false
+        }
+        win32.PipeError.ServerWrongUser => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer user SID mismatch — refusing connection" })
+            return false
+        }
+        _ => {
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer offline — start indexer.exe as Admin (reconnecting...)" })
+            return false
+        }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    let req = try { ipc.encode_request(.Recent { limit })? } catch { _ => { pc.close(); return false } }
+    let payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        _ => {
+            pc.close()
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Indexer disconnected during recent fetch (reconnecting...)" })
+            return false
+        }
+    }
+    pc.close()
+    match (try { ipc.decode_response_payload(payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Recent { result } => {
+            let rows: Vec<ResultRow> = Vec.with_capacity<ResultRow>(result.items.len())
+            let i: u64 = 0u64
+            while i < result.items.len() {
+                let it = result.items[i]
+                let (nm, par) = split_name_parent(it.path)
+                rows.push(ResultRow {
+                    score: 0
+                    is_dir: it.is_dir
+                    is_builtin: false
+                    icon_slot: 0u32
+                    timestamp_unix: it.timestamp_unix
+                    path: it.path.clone()
+                    name: nm
+                    parent: par
+                })
+                i += 1u64
+            }
+            let _ = out_tx.try_send(WorkerResp.RecentDone { gen, rows })
+            true
+        }
+        .Error { code, message } => {
+            if code == ipc.ERR_NOT_READY {
+                let _ = out_tx.try_send(WorkerResp.Connected { ready: false, files: 0u64, dirs: 0u64 })
+                return false
+            }
+            if code == ipc.ERR_BAD_OPCODE {
+                // Older indexer without OP_RECENT — stay connected without empty-bar rows.
+                let _ = out_tx.try_send(WorkerResp.RecentDone { gen, rows: Vec.new<ResultRow>() })
+                return true
+            }
+            let _ = out_tx.try_send(WorkerResp.Disconnected { reason: "Recent error: $message" })
+            false
+        }
+        _ => false
+    }
 }
 
-priv fn draw_spotlight(s: AppState, mut v: ui.View<Msg>) {
+priv fn render_spotlight(
+    c: win32.GdiCanvas,
+    s: AppState,
+    fonts: Fonts,
+    hicons: Vec<u64>,
+) needs { win32.GdiUiWin32, win32.IconWin32 } {
     let t = ThemeTokens.for_kind(s.theme)
+    let dpi = c.dpi
+    let w = c.width
+    let h = c.height
+    let s1 = scale_px(1, dpi)
+    let s2 = scale_px(2, dpi)
+    let s3 = scale_px(3, dpi)
+    let pad_x = scale_px(16, dpi)
+    let accent_h = scale_px(TOP_ACCENT_H.to_i32(), dpi)
+    let search_h = scale_px(SEARCH_ROW_H.to_i32(), dpi)
+    let off_h = scale_px(OFFLINE_BAR_H.to_i32(), dpi)
+    let row_h = scale_px(ROW_H.to_i32(), dpi)
+    let foot_h = scale_px(FOOTER_H.to_i32(), dpi)
+    let icon_sz = scale_px(28, dpi)
 
-    let root_st = v.style(ui.Style {
-        bg: .Some(t.ground)
-        border: .Some(t.hairline)
-        border_w: 1.0
-        radius: 0.0
-    })
-    let top_bar_st = v.style(ui.Style {
-        bg: .Some(t.oxide)
-        radius: 0.0
-    })
-    let div_st = v.style(ui.Style {
-        bg: .Some(t.hairline)
-        radius: 0.0
-    })
-    let div_soft_st = v.style(ui.Style {
-        bg: .Some(t.hairline_soft)
-        radius: 0.0
-    })
-    let search_st = v.style(ui.Style {
-        bg: .Some(t.surface)
-        pad: ui.Insets.xy(16.0, 14.0)
-        radius: 0.0
-    })
-    let prompt_st = v.style(ui.Style {
-        color: .Some(t.oxide_text)
-        font: ui.Font.sized(16.0, ui.FACE_MONO)
-    })
-    let field_st = v.style(ui.Style {
-        color: .Some(t.ink)
-        caret_ink: .Some(t.oxide_text)
-        font: ui.Font.sized(20.0, ui.FACE_MEDIUM)
-    })
-    let stock_box_st = v.style(ui.Style {
-        bg: .Some(t.ground)
-        border: .Some(t.hairline)
-        border_w: 1.0
-        pad: ui.Insets.xy(6.0, 2.0)
-        radius: 0.0
-    })
-    let stock_txt_st = v.style(ui.Style {
-        color: .Some(t.lead)
-        font: ui.Font.sized(10.0, ui.FACE_MONO)
-    })
-    let offline_st = v.style(ui.Style {
-        bg: .Some(t.oxide)
-        pad: ui.Insets.xy(16.0, 8.0)
-        radius: 0.0
-    })
-    let offline_txt_st = v.style(ui.Style {
-        color: .Some(t.chip_fg)
-        font: ui.Font.sized(11.5, ui.FACE_MONO)
-    })
-    let sel_row_st = v.style(ui.Style {
-        bg: .Some(t.surface)
-        radius: 0.0
-    })
-    let plain_row_st = v.style(ui.Style {
-        bg: .Some(t.ground)
-        radius: 0.0
-    })
-    let sel_bar_st = v.style(ui.Style {
-        bg: .Some(t.oxide)
-        radius: 0.0
-    })
-    let clear_bar_st = v.style(ui.Style {
-        radius: 0.0
-    })
-    let name_st = v.style(ui.Style {
-        color: .Some(t.ink)
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
-    })
-    let path_st = v.style(ui.Style {
-        color: .Some(t.lead)
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
-    })
-    let sys_box_st = v.style(ui.Style {
-        border: .Some(t.patina)
-        border_w: 1.0
-        pad: ui.Insets.xy(4.0, 1.0)
-        radius: 0.0
-    })
-    let sys_txt_st = v.style(ui.Style {
-        color: .Some(t.patina)
-        font: ui.Font.sized(9.5, ui.FACE_MONO)
-    })
-    let chip_sel_box_st = v.style(ui.Style {
-        bg: .Some(t.oxide)
-        border: .Some(t.oxide)
-        border_w: 1.0
-        pad: ui.Insets.xy(6.0, 2.0)
-        radius: 0.0
-    })
-    let chip_sel_txt_st = v.style(ui.Style {
-        color: .Some(t.chip_fg)
-        font: ui.Font.sized(10.0, ui.FACE_MONO)
-    })
-    let chip_box_st = v.style(ui.Style {
-        bg: .Some(t.badge_bg)
-        border: .Some(t.hairline)
-        border_w: 1.0
-        pad: ui.Insets.xy(6.0, 2.0)
-        radius: 0.0
-    })
-    let chip_txt_st = v.style(ui.Style {
-        color: .Some(t.lead)
-        font: ui.Font.sized(10.0, ui.FACE_MONO)
-    })
-    let badge_box_st = v.style(ui.Style {
-        bg: .Some(t.surface)
-        border: .Some(t.hairline)
-        border_w: 1.0
-        pad: ui.Insets.xy(7.0, 5.0)
-        radius: 0.0
-    })
-    let badge_txt_st = v.style(ui.Style {
-        color: .Some(t.lead)
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
-    })
-    let footer_st = v.style(ui.Style {
-        bg: .Some(t.surface)
-        pad: ui.Insets.xy(16.0, 8.0)
-        radius: 0.0
-    })
-    let dot_ok_st = v.style(ui.Style { bg: .Some(t.patina), radius: 0.0 })
-    let dot_off_st = v.style(ui.Style { bg: .Some(t.oxide), radius: 0.0 })
-    let hk_st = v.style(ui.Style { color: .Some(t.ink), font: ui.Font.sized(10.5, ui.FACE_MONO) })
-    let foot_dim_st = v.style(ui.Style { color: .Some(t.lead), font: ui.Font.sized(10.5, ui.FACE_MONO) })
-    let foot_ox_st = v.style(ui.Style { color: .Some(t.oxide_text), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    // Root background + crisp 1px outer border.
+    c.fill_rect_rgb(0, 0, w, h, t.ground)
 
-    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
-        // Window-wide fallbacks (Esc, Ctrl+Q, Alt+1..9).
-        v.key(.Escape, ui.Mods {}, .Hide)
-        v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-        v.key(.Char { ch: '1' }, ui.Mods { opt: true }, .ActivateAt { idx: 0u64 })
-        v.key(.Char { ch: '2' }, ui.Mods { opt: true }, .ActivateAt { idx: 1u64 })
-        v.key(.Char { ch: '3' }, ui.Mods { opt: true }, .ActivateAt { idx: 2u64 })
-        v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .ActivateAt { idx: 3u64 })
-        v.key(.Char { ch: '5' }, ui.Mods { opt: true }, .ActivateAt { idx: 4u64 })
-        v.key(.Char { ch: '6' }, ui.Mods { opt: true }, .ActivateAt { idx: 5u64 })
-        v.key(.Char { ch: '7' }, ui.Mods { opt: true }, .ActivateAt { idx: 6u64 })
-        v.key(.Char { ch: '8' }, ui.Mods { opt: true }, .ActivateAt { idx: 7u64 })
-        v.key(.Char { ch: '9' }, ui.Mods { opt: true }, .ActivateAt { idx: 8u64 })
+    // Top 2px ferric.tech oxide hairline.
+    let y = 0
+    c.fill_rect_rgb(0, y, w, accent_h, t.oxide)
+    y += accent_h
 
-        // Top 2px ferric.tech oxide hairline.
-        v.row("top_oxide", ui.Box { w: .Fill, h: .Fixed { pt: TOP_ACCENT_H }, style: top_bar_st }) { _ => () }
+    // Search row.
+    c.fill_rect_rgb(0, y, w, search_h, t.surface)
+    c.draw_text(">_", pad_x, y, scale_px(28, dpi), search_h, fonts.prompt, t.oxide_text, win32.DT_LEFT)
 
-        // Big search box with >_ oxide prompt, built-in pkg/ui TextField, and IRN/PPR tag.
-        v.row("search_box", ui.Box { w: .Fill, h: .Fixed { pt: SEARCH_ROW_H }, gap: 12.0, align: .Center, style: search_st }) { mut v =>
-            v.text("prompt", ">_", prompt_st)
-            v.field(
-                "search",
-                "Search files, apps, settings...",
-                s.query,
-                ui.FieldSpec {
-                    w: .Fill
-                    h: .Fixed(30.0)
-                    font: .Some(ui.Font.sized(20.0, ui.FACE_MEDIUM))
-                    style: field_st
-                },
-                set_query,
-            )
-            v.on_key(.Up, ui.Mods {}, .MoveSel { delta: -1 })
-            v.on_key(.Down, ui.Mods {}, .MoveSel { delta: 1 })
-            v.on_key(.Enter, ui.Mods {}, .Activate { reveal: false })
-            v.on_key(.Enter, ui.Mods { cmd: true }, .Activate { reveal: true })
-            v.on_key(.Escape, ui.Mods {}, .Hide)
-            v.on_key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-            v.on_key(.Char { ch: '1' }, ui.Mods { opt: true }, .ActivateAt { idx: 0u64 })
-            v.on_key(.Char { ch: '2' }, ui.Mods { opt: true }, .ActivateAt { idx: 1u64 })
-            v.on_key(.Char { ch: '3' }, ui.Mods { opt: true }, .ActivateAt { idx: 2u64 })
-            v.on_key(.Char { ch: '4' }, ui.Mods { opt: true }, .ActivateAt { idx: 3u64 })
-            v.on_key(.Char { ch: '5' }, ui.Mods { opt: true }, .ActivateAt { idx: 4u64 })
-            v.on_key(.Char { ch: '6' }, ui.Mods { opt: true }, .ActivateAt { idx: 5u64 })
-            v.on_key(.Char { ch: '7' }, ui.Mods { opt: true }, .ActivateAt { idx: 6u64 })
-            v.on_key(.Char { ch: '8' }, ui.Mods { opt: true }, .ActivateAt { idx: 7u64 })
-            v.on_key(.Char { ch: '9' }, ui.Mods { opt: true }, .ActivateAt { idx: 8u64 })
-            v.row("stock_box", ui.Box { w: .Hug, h: .Hug, align: .Center, style: stock_box_st }) { mut v =>
-                v.text("stock_tag", s.theme.label(), stock_txt_st)
-            }
+    // IRN / PPR stock tag on right.
+    let tag_w = scale_px(38, dpi)
+    let tag_h = scale_px(20, dpi)
+    let tag_x = w - pad_x - tag_w
+    let tag_y = y + (search_h - tag_h) / 2
+    c.fill_rect_rgb(tag_x, tag_y, tag_w, tag_h, t.ground)
+    c.stroke_rect_rgb(tag_x, tag_y, tag_w, tag_h, s1, t.hairline)
+    c.draw_text(s.theme.label(), tag_x, tag_y, tag_w, tag_h, fonts.chip, t.lead, win32.DT_CENTER)
+
+    // Query text + oxide caret (or dimmed placeholder).
+    let qx = pad_x + scale_px(30, dpi)
+    let qw = tag_x - qx - scale_px(12, dpi)
+    if s.editor.text.len() == 0u64 {
+        c.draw_text("Search files, apps, settings...", qx, y, qw, search_h, fonts.search, t.lead, win32.DT_LEFT)
+        if s.caret_on {
+            c.fill_rect_rgb(qx, y + scale_px(17, dpi), s2, scale_px(24, dpi), t.oxide_text)
         }
-
-        // Offline / Indexing banner (sharp oxide when offline, subtle patina when indexing).
-        if !s.connected || s.indexing {
-            let bar_st = if s.indexing {
-                v.style(ui.Style { bg: .Some(t.patina), pad: ui.Insets.xy(16.0, 8.0), radius: 0.0 })
-            } else {
-                offline_st
-            }
-            v.row("div_off", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st }) { _ => () }
-            v.row("offline_bar", ui.Box { w: .Fill, h: .Fixed { pt: OFFLINE_BAR_H }, align: .Center, style: bar_st }) { mut v =>
-                v.text("offline_msg", s.status_text, offline_txt_st)
-            }
-        }
-
-        // Results area (dynamic height fits rows; scrollable past 9 up to 20).
-        if s.rows.len() > 0u64 {
-            v.row("div_rows", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st }) { _ => () }
-            v.scroll("results_scroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                let i: u64 = 0u64
-                while i < s.rows.len() && i < MAX_SHOW_ROWS {
-                    if i > 0u64 {
-                        v.row("rdiv_$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_soft_st }) { _ => () }
-                    }
-                    let r = s.rows[i]
-                    let is_sel = i == s.selected
-                    let r_st = if is_sel { sel_row_st } else { plain_row_st }
-                    let bar_st = if is_sel { sel_bar_st } else { clear_bar_st }
-                    let badge_txt = if r.is_builtin { "S" } else if r.is_dir { "D" } else { "F" }
-                    let key_s = "row_$i"
-                    v.row(key_s, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H - 1.0 }, gap: 0.0, align: .Center, style: r_st }) { mut v =>
-                        // 3px ferric.tech oxide left bar on selected row.
-                        v.row("bar_$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st }) { _ => () }
-                        v.row("rin_$i", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
-                            match ui.ExternalSlot.new(r.icon_slot) {
-                                .Some(slot) => v.image("ic_$i", ui.Size.new(28.0, 28.0), ui.ImageId.external(slot))
-                                .None => {
-                                    v.row("bb_$i", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: badge_box_st }) { mut v =>
-                                        v.text("b_$i", badge_txt, badge_txt_st)
-                                    }
-                                }
-                            }
-                            v.col("c_$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                                v.row("nr_$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                                    v.text("n_$i", r.name, name_st)
-                                    if r.is_builtin {
-                                        v.row("sysb_$i", ui.Box { w: .Hug, h: .Hug, align: .Center, style: sys_box_st }) { mut v =>
-                                            v.text("sys_$i", "SYS", sys_txt_st)
-                                        }
-                                    }
-                                }
-                                v.text("p_$i", shorten_path_mid(r.parent, MAX_PARENT_CHARS), path_st)
-                            }
-                            if i < 9u64 {
-                                let chip_txt = "ALT+${i + 1u64}"
-                                let cb_st = if is_sel { chip_sel_box_st } else { chip_box_st }
-                                let ct_st = if is_sel { chip_sel_txt_st } else { chip_txt_st }
-                                v.row("akb_$i", ui.Box { w: .Hug, h: .Hug, align: .Center, style: cb_st }) { mut v =>
-                                    v.text("ak_$i", chip_txt, ct_st)
-                                }
-                            }
-                        }
-                    }
-                    i += 1u64
-                }
-            }
-        } else if s.query.len() > 0u64 && s.connected {
-            v.row("div_none", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st }) { _ => () }
-            v.row("hint_none", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                let msg = if s.searching { "Searching..." } else { "No matches for \"${s.query}\"" }
-                v.text("none_txt", msg, path_st)
-            }
-        }
-
-        // Sharp ferric.tech footer bar.
-        v.row("div_foot", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st }) { _ => () }
-        v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, gap: 10.0, align: .Center, justify: .SpaceBetween, style: footer_st }) { mut v =>
-            v.row("foot_left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                let d_st = if s.connected { dot_ok_st } else { dot_off_st }
-                v.row("sdot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: d_st }) { _ => () }
-                v.text("hk_label", fmt_upper_ascii(s.active_hotkey), hk_st)
-            }
-            v.row("foot_right", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                let stats_txt = if s.indexing {
-                    "INDEXING..."
-                } else if s.query.len() > 0u64 && s.connected {
-                    "${s.total_matches} HITS · ${fmt_ms_us(s.last_search_us)}"
-                } else if s.connected {
-                    "${s.indexed_files + s.indexed_dirs} INDEXED"
-                } else {
-                    "OFFLINE"
-                }
-                v.text("foot_stats", stats_txt, foot_dim_st)
-                v.text("h_open", "ENTER OPEN", foot_ox_st)
-                v.text("h_rev", "^ENTER REVEAL", foot_dim_st)
-                v.text("h_esc", "ESC", foot_dim_st)
+    } else {
+        if s.editor.select_all {
+            let tw = c.measure_text_w(s.editor.text, fonts.search)
+            if tw > qw { tw = qw }
+            c.fill_rect_rgb(qx, y + scale_px(15, dpi), tw + scale_px(4, dpi), scale_px(28, dpi), t.oxide)
+            c.draw_text(s.editor.text, qx, y, qw, search_h, fonts.search, t.chip_fg, win32.DT_LEFT | win32.DT_END_ELLIPSIS)
+        } else {
+            c.draw_text(s.editor.text, qx, y, qw, search_h, fonts.search, t.ink, win32.DT_LEFT | win32.DT_END_ELLIPSIS)
+            if s.caret_on {
+                let prefix = s.editor.text[0u64..s.editor.caret]
+                let cw = c.measure_text_w(prefix, fonts.search)
+                if cw > qw - s2 { cw = qw - s2 }
+                c.fill_rect_rgb(qx + cw, y + scale_px(17, dpi), s2, scale_px(24, dpi), t.oxide_text)
             }
         }
     }
+    y += search_h
+
+    // Offline / Indexing banner.
+    if !s.connected || s.indexing {
+        c.fill_rect_rgb(0, y, w, s1, t.hairline)
+        y += s1
+        let bar_col = if s.indexing { t.patina } else { t.oxide }
+        c.fill_rect_rgb(0, y, w, off_h, bar_col)
+        c.draw_text(s.status_text, pad_x, y, w - pad_x * 2, off_h, fonts.path, t.chip_fg, win32.DT_LEFT)
+        y += off_h
+    }
+
+    // Results (up to 9 visible rows; scrolls via selection).
+    let row_count = s.rows.len()
+    let vis_cap = VISIBLE_ROWS_CAP
+    let show_rec_hdr = s.showing_recent && row_count > 0u64 && s.editor.text.len() == 0u64
+    if row_count > 0u64 {
+        if show_rec_hdr {
+            c.fill_rect_rgb(0, y, w, s1, t.hairline)
+            y += s1
+            let rec_h = scale_px(RECENT_HEADER_H.to_i32(), dpi)
+            c.fill_rect_rgb(0, y, w, rec_h, t.ground)
+            let pip = scale_px(5, dpi)
+            c.fill_rect_rgb(pad_x, y + (rec_h - pip) / 2, pip, pip, t.patina)
+            c.draw_text("RECENT", pad_x + pip + scale_px(7, dpi), y, scale_px(120, dpi), rec_h, fonts.sys, t.patina, win32.DT_LEFT)
+            let rcount_txt = "$row_count ITEMS"
+            let rcw = c.measure_text_w(rcount_txt, fonts.foot)
+            c.draw_text(rcount_txt, w - pad_x - rcw, y, rcw, rec_h, fonts.foot, t.lead, win32.DT_RIGHT)
+            y += rec_h
+        }
+        c.fill_rect_rgb(0, y, w, s1, t.hairline)
+        y += s1
+        let start_i: u64 = 0u64
+        if s.selected >= vis_cap {
+            start_i = s.selected - vis_cap + 1u64
+        }
+        let drawn: u64 = 0u64
+        let ri = start_i
+        while ri < row_count && drawn < vis_cap {
+            if drawn > 0u64 {
+                c.fill_rect_rgb(0, y, w, s1, t.hairline_soft)
+                y += s1
+            }
+            let r = s.rows[ri]
+            let is_sel = ri == s.selected
+            let rh = row_h - s1
+            c.fill_rect_rgb(0, y, w, rh, if is_sel { t.surface } else { t.ground })
+            if is_sel {
+                // 3px ferric.tech oxide left selection bar.
+                c.fill_rect_rgb(0, y, s3, rh, t.oxide)
+            }
+
+            // Icon (real HICON via DrawIconEx, or fallback letter badge).
+            let ix = pad_x
+            let iy = y + (rh - icon_sz) / 2
+            let drew_icon = false
+            if r.icon_slot > 0u32 && r.icon_slot.to_u64() < hicons.len() {
+                let hi = hicons[r.icon_slot.to_u64()]
+                if hi != 0u64 {
+                    c.draw_icon(hi, ix, iy, icon_sz)
+                    drew_icon = true
+                }
+            }
+            if !drew_icon {
+                let btxt = if r.is_builtin { "S" } else if r.is_dir { "D" } else { "F" }
+                c.fill_rect_rgb(ix, iy, icon_sz, icon_sz, t.surface)
+                c.stroke_rect_rgb(ix, iy, icon_sz, icon_sz, s1, t.hairline)
+                c.draw_text(btxt, ix, iy, icon_sz, icon_sz, fonts.badge, t.lead, win32.DT_CENTER)
+            }
+
+            // Right ALT+1..9 chip.
+            let tx = ix + icon_sz + scale_px(12, dpi)
+            let chip_w = scale_px(48, dpi)
+            let chip_h = scale_px(20, dpi)
+            let chip_x = w - pad_x - chip_w
+            let chip_y = y + (rh - chip_h) / 2
+            if ri < 9u64 {
+                let ctxt = "ALT+${ri + 1u64}"
+                if is_sel {
+                    c.fill_rect_rgb(chip_x, chip_y, chip_w, chip_h, t.oxide)
+                    c.draw_text(ctxt, chip_x, chip_y, chip_w, chip_h, fonts.chip, t.chip_fg, win32.DT_CENTER)
+                } else {
+                    c.fill_rect_rgb(chip_x, chip_y, chip_w, chip_h, t.badge_bg)
+                    c.stroke_rect_rgb(chip_x, chip_y, chip_w, chip_h, s1, t.hairline)
+                    c.draw_text(ctxt, chip_x, chip_y, chip_w, chip_h, fonts.chip, t.lead, win32.DT_CENTER)
+                }
+            }
+
+            // Name + optional patina SYS tag + optional relative age (RECENT) + mono path.
+            let tw = chip_x - tx - scale_px(12, dpi)
+            let ny = y + scale_px(7, dpi)
+            let nh = scale_px(20, dpi)
+            let age_txt = if show_rec_hdr { format_relative_age(r.timestamp_unix, s.now_unix) } else { "" }
+            let name_w = tw
+            if age_txt.len() > 0u64 {
+                let aw = c.measure_text_w(age_txt, fonts.foot)
+                let ax = chip_x - scale_px(12, dpi) - aw
+                if ax > tx + scale_px(80, dpi) {
+                    c.draw_text(age_txt, ax, ny, aw, nh, fonts.foot, t.patina, win32.DT_RIGHT)
+                    name_w = ax - tx - scale_px(10, dpi)
+                }
+            }
+            c.draw_text(r.name, tx, ny, name_w, nh, fonts.name, t.ink, win32.DT_LEFT | win32.DT_END_ELLIPSIS)
+            if r.is_builtin {
+                let nw = c.measure_text_w(r.name, fonts.name)
+                let sw = scale_px(28, dpi)
+                let sh = scale_px(15, dpi)
+                let sx = tx + nw + scale_px(8, dpi)
+                let sy = ny + (nh - sh) / 2
+                if sx + sw < chip_x - scale_px(6, dpi) {
+                    c.stroke_rect_rgb(sx, sy, sw, sh, s1, t.patina)
+                    c.draw_text("SYS", sx, sy, sw, sh, fonts.sys, t.patina, win32.DT_CENTER)
+                }
+            }
+            let py = y + scale_px(27, dpi)
+            let ph = scale_px(18, dpi)
+            let short_p = shorten_path_mid(r.parent, MAX_PARENT_CHARS)
+            c.draw_text(short_p, tx, py, tw, ph, fonts.path, t.lead, win32.DT_LEFT | win32.DT_END_ELLIPSIS)
+
+            y += rh
+            drawn += 1u64
+            ri += 1u64
+        }
+    } else if s.editor.text.len() > 0u64 && s.connected && !s.indexing {
+        c.fill_rect_rgb(0, y, w, s1, t.hairline)
+        y += s1
+        let msg = if s.searching { "Searching..." } else { "No matches for \"${s.editor.text}\"" }
+        let hh = scale_px(42, dpi)
+        c.draw_text(msg, pad_x, y, w - pad_x * 2, hh, fonts.path, t.lead, win32.DT_LEFT)
+        y += hh
+    }
+
+    // Footer bar.
+    c.fill_rect_rgb(0, y, w, s1, t.hairline)
+    y += s1
+    let actual_fh = h - y
+    if actual_fh < foot_h { actual_fh = foot_h }
+    c.fill_rect_rgb(0, y, w, actual_fh, t.surface)
+
+    let dot_sz = scale_px(7, dpi)
+    let dot_y = y + (actual_fh - dot_sz) / 2
+    c.fill_rect_rgb(pad_x, dot_y, dot_sz, dot_sz, if s.connected { t.patina } else { t.oxide })
+    c.draw_text(fmt_upper_ascii(s.active_hotkey), pad_x + dot_sz + scale_px(8, dpi), y, scale_px(200, dpi), actual_fh, fonts.foot, t.ink, win32.DT_LEFT)
+
+    let stats_txt = if s.indexing {
+        "INDEXING..."
+    } else if s.editor.text.len() > 0u64 && s.connected {
+        "${s.total_matches} HITS · ${fmt_ms_us(s.last_search_us)}"
+    } else if show_rec_hdr && s.connected {
+        "${s.rows.len()} RECENT · ${s.indexed_files + s.indexed_dirs} INDEXED"
+    } else if s.connected {
+        "${s.indexed_files + s.indexed_dirs} INDEXED"
+    } else {
+        "OFFLINE"
+    }
+    let rx = w - pad_x
+    let esc_w = c.measure_text_w("ESC", fonts.foot)
+    rx -= esc_w
+    c.draw_text("ESC", rx, y, esc_w, actual_fh, fonts.foot, t.lead, win32.DT_RIGHT)
+
+    let rev_w = c.measure_text_w("^ENTER REVEAL", fonts.foot)
+    rx -= scale_px(12, dpi) + rev_w
+    c.draw_text("^ENTER REVEAL", rx, y, rev_w, actual_fh, fonts.foot, t.lead, win32.DT_RIGHT)
+
+    let open_w = c.measure_text_w("ENTER OPEN", fonts.foot)
+    rx -= scale_px(12, dpi) + open_w
+    c.draw_text("ENTER OPEN", rx, y, open_w, actual_fh, fonts.foot, t.oxide_text, win32.DT_RIGHT)
+
+    let st_w = c.measure_text_w(stats_txt, fonts.foot)
+    rx -= scale_px(14, dpi) + st_w
+    c.draw_text(stats_txt, rx, y, st_w, actual_fh, fonts.foot, t.lead, win32.DT_RIGHT)
+
+    // Crisp outer 1px hairline border (left/right/bottom; top is 2px oxide).
+    c.fill_rect_rgb(0, accent_h, s1, h - accent_h, t.hairline)
+    c.fill_rect_rgb(w - s1, accent_h, s1, h - accent_h, t.hairline)
+    c.fill_rect_rgb(0, h - s1, w, s1, t.hairline)
 }
 
 struct CliOpts {
@@ -647,59 +718,33 @@ priv fn load_configured_hotkey(override_opt: Option<str>) -> Option<str> needs {
     }
 }
 
-priv fn center_panel(mut sh: ui.Window) needs { ui.WindowHost } {
-    match sh.display_at_pointer() {
-        .Some(dm) => {
-            let vr = dm.visible_rect()
-            let cx = vr.x + (vr.w - PANEL_W) * 0.5
-            let cy = vr.y + (vr.h - 460.0) * 0.24
-            let _ = sh.set_panel_origin(cx, cy)
+priv fn load_history_config() -> (bool, str, LaunchHistory) needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("APPDATA") {
+        .Some(appdata) => {
+            let cfg_path = "$appdata\\BloodSpotlight\\config.txt"
+            let enabled = match (try { std.sys.Fs.read_text(cfg_path)? } catch { _ => "" }) {
+                txt => read_learn_history_from_config(txt)
+            }
+            let hpath = history_file_path(appdata)
+            let hist = if enabled { load_history(hpath) } else { LaunchHistory.new() }
+            (enabled, hpath, hist)
         }
-        .None => ()
+        .None => (false, "", LaunchHistory.new())
     }
 }
 
-priv fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .None => ()
-        .FocusSearch => cmds.focus(search_field_id())
-        .QueryChanged { value } => {
-            s.query = value.clone()
-            s.query_gen += 1u64
-            s.selected = 0u64
-            if s.query.len() == 0u64 {
-                s.rows.clear()
-                s.total_matches = 0u64
-                s.searching = false
-                s.want_query_send = false
-            } else {
-                s.searching = true
-                s.rows = merge_builtins_into_rows(s.query, Vec.new<ResultRow>())
-                s.want_query_send = true
-            }
-        }
-        .MoveSel { delta } => {
-            if delta < 0 {
-                if s.selected > 0u64 { s.selected -= 1u64 }
-            } else if s.rows.len() > 0u64 && s.selected + 1u64 < s.rows.len() {
-                s.selected += 1u64
-            }
-        }
-        .Activate { reveal } => {
-            if s.selected < s.rows.len() {
-                s.want_open_mode = if reveal { 2u8 } else { 1u8 }
-            }
-        }
-        .ActivateAt { idx } => {
-            if idx < s.rows.len() {
-                s.selected = idx
-                s.want_open_mode = 1u8
-            }
-        }
-        .Hide => s.want_hide = true
-        .Quit => s.want_quit = true
+priv fn record_launch_if_enabled(
+    mut history: LaunchHistory,
+    history_path: str,
+    enabled: bool,
+    target: str,
+    query: str,
+) needs { win32.Shell32, win32.Kernel32, win32.PipeWin32, win32.CacheFsWin32 } {
+    if !enabled || history_path.len() == 0u64 || target.len() == 0u64 {
+        return
     }
-    cmds
+    history.record(target, query, now_unix_secs())
+    let _ = save_history_atomic(history, history_path)
 }
 
 priv fn resolve_row_icons(
@@ -708,18 +753,12 @@ priv fn resolve_row_icons(
     mut requested: Vec<str>,
     icon_req_tx: std.sync.Sink<IconReq>,
     local_app_data: str,
-) -> bool {
-    let changed = false
+) {
     let i: u64 = 0u64
     while i < rows.len() && i < MAX_SHOW_ROWS {
         let spec = icon_spec_for_row(rows[i].path, rows[i].is_dir, rows[i].is_builtin, local_app_data)
         match cache.lookup(spec.key) {
-            .Some(slot) => {
-                if rows[i].icon_slot != slot {
-                    rows[i].icon_slot = slot
-                    changed = true
-                }
-            }
+            .Some(slot) => rows[i].icon_slot = slot
             .None => {
                 if !cache.contains(spec.key) {
                     let seen = false
@@ -746,52 +785,56 @@ priv fn resolve_row_icons(
         }
         i += 1u64
     }
-    changed
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, win32.Kernel32, win32.PipeWin32, win32.Shell32, win32.IconWin32 } {
+    provide { std.sys.Host, std.tasks.PoolTasks, win32.Kernel32, win32.PipeWin32, win32.CacheFsWin32, win32.Shell32, win32.IconWin32, win32.GdiUiWin32 } {
         let opts = parse_opts()
         let theme_kind = load_configured_theme(opts.theme_override)
+        let (learn_history, history_path, history) = load_history_config()
         let elev = try { win32.is_current_process_elevated()? } catch { _ => false }
         if elev {
             write_line("WARN: spotlight.exe should run as a NORMAL (non-elevated) user, never as Administrator!")
         }
 
+        win32.enable_per_monitor_dpi()
         let init_q = match opts.demo_query {
             .Some(dq) => dq.clone()
             .None => ""
         }
         let init_rows = merge_builtins_into_rows(init_q, Vec.new<ResultRow>())
-        let init_h = compute_panel_height(init_rows.len(), init_q.len() > 0u64, false, init_q.len() > 0u64)
+        apply_history_boost_and_sort(mut init_rows, history, init_q, now_unix_secs(), learn_history)
+        let init_h_log = compute_panel_height(init_rows.len(), init_q.len() > 0u64, false, init_q.len() > 0u64).to_i32()
 
-        let mode = ui.SurfaceMode.FloatingPanel {
-            start_hidden: opts.start_hidden
-            focus: ui.PanelFocus.Activating
-            ignores_mouse: false
-            min_w_pt: 0.0
-            min_h_pt: 0.0
+        let canvas = match win32.GdiWindow_create(PANEL_W_LOG, init_h_log, "Blood Spotlight", opts.start_hidden) {
+            .Some(cv) => move cv
+            .None => {
+                write_line("FAIL: could not create native Win32 GDI window")
+                return 2u8
+            }
         }
-        let sh = ui.Window.open(PANEL_W, init_h, "Blood Spotlight", if theme_kind is .Iron { .Dark } else { .Light }, mode)
-        if !sh.is_open() {
-            write_line("FAIL: could not open floating panel window")
-            return 2u8
-        }
-        defer sh.close()
-        center_panel(mut sh)
+        defer canvas.close()
 
-        // Register configurable hotkey: Alt+Space -> fallback Win+Alt+Space -> Ctrl+Shift+Space -> Ctrl+Alt+K.
+        let dpi = canvas.dpi
+        let panel_w_px = scale_px(PANEL_W_LOG, dpi)
+        let init_h_px = scale_px(init_h_log, dpi)
+        canvas.resize(panel_w_px, init_h_px)
+        canvas.center_at_cursor(panel_w_px, scale_px(460, dpi))
+        let fonts = create_fonts(dpi)
+        defer destroy_fonts(move fonts)
+
+        // Register global hotkey: Alt+Space -> Win+Alt+Space -> Ctrl+Shift+Space -> Ctrl+Alt+K.
         let cfg_hk = load_configured_hotkey(opts.hotkey_override)
         let candidates = default_hotkey_candidates(cfg_hk)
         let active_hk = "None"
         let hk_note = ""
-        let hk_id: u32 = 0u32
+        let hk_id: i32 = 0
         let hi: u64 = 0u64
         while hi < candidates.len() {
             let c = candidates[hi]
-            if sh.register_hotkey(1u32, c.vk, c.mods) {
+            if canvas.register_hotkey(1, c.mods, c.vk) {
                 active_hk = c.label.clone()
-                hk_id = 1u32
+                hk_id = 1
                 if hi > 0u64 {
                     hk_note = " (${candidates[0].label} busy)"
                 }
@@ -799,43 +842,39 @@ pub fn main() -> u8 {
             }
             hi += 1u64
         }
-        defer { if hk_id != 0u32 { let _ = sh.unregister_hotkey(hk_id) } }
-        write_line("HOTKEY active=\"$active_hk\"$hk_note THEME=${theme_kind.label()}")
+        defer { if hk_id != 0 { canvas.unregister_hotkey(hk_id) } }
+        write_line("HOTKEY active=\"$active_hk\"$hk_note THEME=${theme_kind.label()} DPI=$dpi BACKEND=GDI")
 
         let state = AppState {
             theme: theme_kind
-            query: init_q.clone()
+            editor: SearchEditor.new(init_q.clone())
             query_gen: if init_q.len() > 0u64 { 1u64 } else { 0u64 }
             selected: 0u64
             visible: !opts.start_hidden
-            focused: true
             connected: false
             indexing: false
+            showing_recent: false
+            now_unix: now_unix_secs()
             status_text: "Connecting to elevated indexer..."
             active_hotkey: active_hk
             hotkey_note: hk_note
             last_search_us: 0u32
             total_matches: 0u64
-            dropped_stale: 0u64
             rows: init_rows
             indexed_files: 0u64
             indexed_dirs: 0u64
             searching: init_q.len() > 0u64
-            hotkey_toggles: 0u64
-            blur_hides: 0u64
-            want_query_send: false
-            want_hide: false
-            want_quit: false
-            want_open_mode: 0u8
+            caret_on: true
         }
 
-        // Spawn persistent background pipe-query worker thread AND off-UI-thread Win32 icon loader.
         let local_app_data = match std.sys.Env.var("LOCALAPPDATA") {
             .Some(v) => v.clone()
             .None => ""
         }
         let icon_cache = IconCache.new()
+        let hicons: Vec<u64> = Vec.filled<u64>(MAX_ICON_SLOTS + 1u64, 0u64)
         let icon_requested: Vec<str> = Vec.new<str>()
+
         let req_ch = std.sync.Channel.new<WorkerReq>(16u64)
         let resp_ch = std.sync.Channel.new<WorkerResp>(16u64)
         let icon_req_ch = std.sync.Channel.new<IconReq>(64u64)
@@ -856,22 +895,8 @@ pub fn main() -> u8 {
                             if r.stop {
                                 stop_ic = true
                             } else {
-                                match win32.extract_shell_icon_32(r.shell_path, r.is_dir, r.use_attrs) {
-                                    .Some(px) => {
-                                        let _ = icon_resp_tx.try_send(IconResp {
-                                            key: r.key.clone()
-                                            ok: true
-                                            pixels: move px
-                                        })
-                                    }
-                                    .None => {
-                                        let _ = icon_resp_tx.try_send(IconResp {
-                                            key: r.key.clone()
-                                            ok: false
-                                            pixels: Vec.new<u8>()
-                                        })
-                                    }
-                                }
+                                let hicon = win32.extract_shell_hicon(r.shell_path, r.is_dir, r.use_attrs)
+                                let _ = icon_resp_tx.try_send(IconResp { key: r.key.clone(), hicon })
                             }
                         }
                         .Err(.Empty) => win32.sleep_ms(12u32)
@@ -887,7 +912,6 @@ pub fn main() -> u8 {
                 let stopping = false
                 while !stopping {
                     let latest_req: Option<WorkerReq> = .None
-                    // Drain queue so worker always executes ONLY the latest keystroke!
                     loop {
                         let got = req_ch.try_recv()
                         match move got {
@@ -896,7 +920,7 @@ pub fn main() -> u8 {
                                     stopping = true
                                     break
                                 }
-                                latest_req = .Some(WorkerReq { gen: r.gen, query: r.query.clone(), stop: false })
+                                latest_req = .Some(WorkerReq { gen: r.gen, query: r.query.clone(), is_recent: r.is_recent, stop: false })
                             }
                             .Err(.Empty) => break
                             .Err(.Closed) => {
@@ -908,7 +932,10 @@ pub fn main() -> u8 {
                     if stopping { break }
                     match latest_req {
                         .Some(r) => {
-                            if r.query.len() > 0u64 {
+                            if r.is_recent {
+                                connected_flag = query_worker_recent(r.gen, VISIBLE_ROWS_CAP.to_u8(), resp_tx)
+                                last_retry_ns = std.perf.now_ns()
+                            } else if r.query.len() > 0u64 {
                                 connected_flag = query_worker_search(r.gen, r.query, resp_tx)
                                 last_retry_ns = std.perf.now_ns()
                             }
@@ -926,34 +953,24 @@ pub fn main() -> u8 {
                 0u8
             }
 
-            if state.query.len() > 0u64 {
-                let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+            if state.editor.text.len() > 0u64 {
+                resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
+                let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.editor.text.clone(), is_recent: false, stop: false })
             }
 
-            let cur_h = init_h
-            let scene = ui.Scene.new<Msg>(PANEL_W, init_h)
-            let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-            let evs: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
             let start_ns = std.perf.now_ns()
+            let last_blink_ns = start_ns
             let shot_taken = false
             let dirty = true
-
-            // Initial layout + focus right inside pkg/ui's search field so Space/typing/clipboard/IME work immediately.
-            let _ = resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
-            let k0 = scene.step_host_with(state, mut sh, draw_spotlight)
-            let _ = sh.present(mut scene, k0, false)
-            ui.dispatch_with(mut scene, mut state, Msg.FocusSearch, draw_spotlight, on_msg)
-            let k1 = scene.step_host_with(state, mut sh, draw_spotlight)
-            let _ = sh.present(mut scene, k1, false)
-            dirty = false
+            let should_quit = false
 
             loop {
                 let now_ns = std.perf.now_ns()
 
-                // Drain background worker responses; drop stale generations!
+                // Drain background search responses (drop stale generations).
                 loop {
-                    let resp_got = resp_ch.try_recv()
-                    match resp_got {
+                    let rg = resp_ch.try_recv()
+                    match rg {
                         .Ok(ev) => {
                             match ev {
                                 .Connected { ready, files, dirs } => {
@@ -963,8 +980,10 @@ pub fn main() -> u8 {
                                     state.indexed_dirs = dirs
                                     state.status_text = if ready { "Connected" } else { "Indexing files..." }
                                     dirty = true
-                                    if ready && state.query.len() > 0u64 && state.rows.len() == 0u64 {
-                                        let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+                                    if ready && state.editor.text.len() > 0u64 && state.rows.len() == 0u64 {
+                                        let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.editor.text.clone(), is_recent: false, stop: false })
+                                    } else if ready && state.editor.text.len() == 0u64 && !state.showing_recent {
+                                        let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: "", is_recent: true, stop: false })
                                     }
                                 }
                                 .Disconnected { reason } => {
@@ -974,30 +993,43 @@ pub fn main() -> u8 {
                                     state.searching = false
                                     dirty = true
                                 }
-                                .SearchDone { gen, total, search_us, rows } => {
-                                    if gen != state.query_gen {
-                                        state.dropped_stale += 1u64
-                                    } else {
+                                .RecentDone { gen, rows } => {
+                                    if gen == state.query_gen && state.editor.text.len() == 0u64 {
                                         state.connected = true
                                         state.indexing = false
+                                        state.searching = false
+                                        state.now_unix = now_unix_secs()
+                                        let rec_copy: Vec<ResultRow> = Vec.with_capacity<ResultRow>(rows.len())
+                                        let ri: u64 = 0u64
+                                        while ri < rows.len() && ri < VISIBLE_ROWS_CAP {
+                                            rec_copy.push(clone_result_row(rows[ri]))
+                                            ri += 1u64
+                                        }
+                                        state.showing_recent = rec_copy.len() > 0u64
+                                        state.rows = rec_copy
+                                        resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
+                                        state.selected = 0u64
+                                        dirty = true
+                                    }
+                                }
+                                .SearchDone { gen, total, search_us, rows } => {
+                                    if gen == state.query_gen {
+                                        state.connected = true
+                                        state.indexing = false
+                                        state.showing_recent = false
                                         state.total_matches = total
                                         state.last_search_us = search_us
+                                        state.now_unix = now_unix_secs()
                                         let fs_copy: Vec<ResultRow> = Vec.with_capacity<ResultRow>(rows.len())
                                         let ri: u64 = 0u64
                                         while ri < rows.len() {
-                                            fs_copy.push(ResultRow {
-                                                score: rows[ri].score
-                                                is_dir: rows[ri].is_dir
-                                                is_builtin: rows[ri].is_builtin
-                                                icon_slot: 0u32
-                                                path: rows[ri].path.clone()
-                                                name: rows[ri].name.clone()
-                                                parent: rows[ri].parent.clone()
-                                            })
+                                            fs_copy.push(clone_result_row(rows[ri]))
                                             ri += 1u64
                                         }
-                                        state.rows = merge_builtins_into_rows(state.query, fs_copy)
-                                        let _ = resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
+                                        let merged = merge_builtins_into_rows(state.editor.text, fs_copy)
+                                        apply_history_boost_and_sort(mut merged, history, state.editor.text, state.now_unix, learn_history)
+                                        state.rows = merged
+                                        resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
                                         state.searching = false
                                         if state.selected >= state.rows.len() {
                                             state.selected = 0u64
@@ -1012,30 +1044,32 @@ pub fn main() -> u8 {
                     }
                 }
 
-                // Drain completed off-UI-thread shell icon extractions and upload into D3D12 external slots (<= 60 capped).
+                // Drain completed off-UI-thread HICON loads (strictly capped at 60 slots; destroy evicted!).
                 loop {
-                    let igot = icon_resp_ch.try_recv()
-                    match move igot {
+                    let ig = icon_resp_ch.try_recv()
+                    match ig {
                         .Ok(ir) => {
-                            if ir.ok && ir.pixels.len() == win32.ICON_BYTES {
-                                let slot = icon_cache.insert(ir.key, false)
-                                match ui.ExternalSlot.new(slot) {
-                                    .Some(es) => {
-                                        let _ = sh.upload_external(es, ir.pixels.view_of(), win32.ICON_SIZE.to_u64(), win32.ICON_SIZE.to_u64(), ui.PixelOrder.Bgra8)
-                                        let ri: u64 = 0u64
-                                        while ri < state.rows.len() && ri < MAX_SHOW_ROWS {
-                                            let spec = icon_spec_for_row(state.rows[ri].path, state.rows[ri].is_dir, state.rows[ri].is_builtin, local_app_data)
-                                            if spec.key == ir.key {
-                                                state.rows[ri].icon_slot = slot
-                                                dirty = true
-                                            }
-                                            ri += 1u64
-                                        }
-                                    }
-                                    .None => ()
+                            let failed = ir.hicon == 0u64
+                            let slot = icon_cache.insert(ir.key.clone(), failed)
+                            if slot.to_u64() < hicons.len() {
+                                let prev = hicons[slot.to_u64()]
+                                if prev != 0u64 {
+                                    win32.destroy_hicon(prev)
                                 }
-                            } else {
-                                let _ = icon_cache.insert(ir.key, true)
+                                hicons[slot.to_u64()] = ir.hicon
+                            } else if ir.hicon != 0u64 {
+                                win32.destroy_hicon(ir.hicon)
+                            }
+                            if !failed {
+                                let ri: u64 = 0u64
+                                while ri < state.rows.len() && ri < MAX_SHOW_ROWS {
+                                    let spec = icon_spec_for_row(state.rows[ri].path, state.rows[ri].is_dir, state.rows[ri].is_builtin, local_app_data)
+                                    if spec.key == ir.key {
+                                        state.rows[ri].icon_slot = slot
+                                        dirty = true
+                                    }
+                                    ri += 1u64
+                                }
                             }
                         }
                         .Err(.Empty) => break
@@ -1043,16 +1077,33 @@ pub fn main() -> u8 {
                     }
                 }
 
+                // Caret blink every 530 ms while visible.
+                if state.visible && (now_ns - last_blink_ns) >= 530_000_000u64 {
+                    last_blink_ns = now_ns
+                    state.caret_on = !state.caret_on
+                    dirty = true
+                }
+
+                // Auto-hide when losing foreground focus (live mode only).
+                if opts.smoke_ms == 0u64 && state.visible && !canvas.is_foreground() {
+                    state.visible = false
+                    canvas.set_visible(false)
+                }
+
                 if dirty && state.visible {
-                    let want_h = compute_panel_height(state.rows.len(), state.query.len() > 0u64, state.connected && !state.indexing, state.searching)
-                    if want_h != cur_h {
-                        cur_h = want_h
-                        sh.set_logical_size(PANEL_W.to_u32(), cur_h.to_u32())
-                        scene.input_with(mut state, ui.Input.Resize { width: PANEL_W, height: cur_h }, draw_spotlight, on_msg)
+                    let want_h_log = compute_panel_height_ex(
+                        state.rows.len(),
+                        state.editor.text.len() > 0u64,
+                        state.connected && !state.indexing,
+                        state.searching,
+                        state.showing_recent,
+                    ).to_i32()
+                    let want_h_px = scale_px(want_h_log, dpi)
+                    if want_h_px != canvas.height {
+                        canvas.resize(panel_w_px, want_h_px)
                     }
-                    scene.invalidate()
-                    let k = scene.step_host_with(state, mut sh, draw_spotlight)
-                    let _ = sh.present(mut scene, k, false)
+                    render_spotlight(canvas, state, fonts, hicons)
+                    canvas.present()
                     dirty = false
                 }
 
@@ -1061,7 +1112,7 @@ pub fn main() -> u8 {
                     if !shot_taken && elapsed_ms >= 900u64 && state.visible {
                         match opts.screenshot {
                             .Some(sp) => {
-                                let ok = sh.screenshot(sp)
+                                let ok = canvas.save_bmp(sp)
                                 write_line("SCREENSHOT $sp ok=$ok")
                             }
                             .None => ()
@@ -1077,84 +1128,188 @@ pub fn main() -> u8 {
                     }
                 }
 
-                let wait_ms: u64 = if state.visible { 16u64 } else { 50u64 }
-                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut evs, 0u64, 32u64)
-                let n = sh.poll(wait_ms, mut into)
-                let should_quit = false
+                let wait_ms: u32 = if state.visible { 16u32 } else { 50u32 }
+                let ev = canvas.poll_event(wait_ms)
+                let query_changed = false
 
-                for i in 0..n {
-                    let ev = evs.get(i)
-                    if ev.kind == ui.engine.EV_QUIT {
+                if ev.kind == 1u32 {
+                    should_quit = true
+                } else if ev.kind == 2u32 {
+                    // WM_HOTKEY toggle
+                    state.visible = !state.visible
+                    if state.visible {
+                        canvas.center_at_cursor(panel_w_px, scale_px(460, dpi))
+                        state.caret_on = true
+                        state.now_unix = now_unix_secs()
+                        last_blink_ns = std.perf.now_ns()
+                        if state.connected && !state.indexing && state.editor.text.len() == 0u64 {
+                            state.query_gen += 1u64
+                            let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: "", is_recent: true, stop: false })
+                        }
+                        let want_h_log = compute_panel_height_ex(
+                            state.rows.len(),
+                            state.editor.text.len() > 0u64,
+                            state.connected && !state.indexing,
+                            state.searching,
+                            state.showing_recent,
+                        ).to_i32()
+                        canvas.resize(panel_w_px, scale_px(want_h_log, dpi))
+                        render_spotlight(canvas, state, fonts, hicons)
+                        canvas.set_visible(true)
+                        canvas.present()
+                    } else {
+                        canvas.set_visible(false)
+                    }
+                } else if ev.kind == 9u32 {
+                    canvas.paint_from_wm_paint()
+                } else if state.visible && ev.kind == 4u32 {
+                    // WM_SYSKEYDOWN (Alt+1..9 direct open!)
+                    let vk = ev.wparam.to_u32()
+                    if vk >= 0x31u32 && vk <= 0x39u32 {
+                        let idx = (vk - 0x31u32).to_u64()
+                        if idx < state.rows.len() {
+                            let target = state.rows[idx].path.clone()
+                            let launched_q = state.editor.text.clone()
+                            state.visible = false
+                            canvas.set_visible(false)
+                            let _ = win32.open_path_shell(target)
+                            record_launch_if_enabled(mut history, history_path, learn_history, target, launched_q)
+                        }
+                    }
+                } else if state.visible && ev.kind == 3u32 {
+                    // WM_KEYDOWN
+                    let vk = ev.wparam.to_u32()
+                    let ctrl = win32.is_ctrl_down()
+                    if vk == win32.VK_ESCAPE {
+                        state.visible = false
+                        canvas.set_visible(false)
+                    } else if ctrl && vk == 0x51u32 {
                         should_quit = true
-                    } else if ev.kind == ui.engine.EV_HOTKEY {
-                        state.hotkey_toggles += 1u64
-                        state.visible = !state.visible
-                        if state.visible {
-                            center_panel(mut sh)
-                            state.focused = true
-                            sh.set_visible(true)
-                            ui.dispatch_with(mut scene, mut state, Msg.FocusSearch, draw_spotlight, on_msg)
-                            dirty = true
+                    } else if ctrl && vk == 0x41u32 {
+                        state.editor.mark_select_all()
+                        dirty = true
+                    } else if ctrl && vk == 0x56u32 {
+                        match win32.read_clipboard_text(canvas.hwnd) {
+                            .Some(clip) => {
+                                if state.editor.insert_str(clip) {
+                                    query_changed = true
+                                }
+                            }
+                            .None => ()
+                        }
+                    } else if vk == win32.VK_BACK {
+                        if ctrl {
+                            if state.editor.backspace_word() { query_changed = true }
                         } else {
-                            sh.set_visible(false)
+                            if state.editor.backspace() { query_changed = true }
                         }
-                    } else if ev.kind == ui.engine.EV_FOCUS {
-                        state.focused = true
-                        ui.dispatch_with(mut scene, mut state, Msg.FocusSearch, draw_spotlight, on_msg)
+                    } else if vk == win32.VK_DELETE {
+                        if state.editor.delete_forward() { query_changed = true }
+                    } else if vk == win32.VK_LEFT {
+                        state.editor.move_left()
+                        state.caret_on = true
                         dirty = true
-                    } else if ev.kind == ui.engine.EV_BLUR {
-                        state.focused = false
-                        if opts.smoke_ms == 0u64 && state.visible {
-                            state.blur_hides += 1u64
-                            state.visible = false
-                            sh.set_visible(false)
-                        }
+                    } else if vk == win32.VK_RIGHT {
+                        state.editor.move_right()
+                        state.caret_on = true
                         dirty = true
-                    } else if state.visible {
-                        // Route ALL keyboard, text, IME preedit/commit, clipboard, and pointer events
-                        // directly through pkg/ui's built-in TextField controller!
-                        let alive = sh.route_event_with(ev, mut scene, mut state, draw_spotlight, on_msg)
-                        if !alive || state.want_quit {
-                            state.want_quit = false
-                            should_quit = true
+                    } else if vk == win32.VK_HOME {
+                        state.editor.move_home()
+                        state.caret_on = true
+                        dirty = true
+                    } else if vk == win32.VK_END {
+                        state.editor.move_end()
+                        state.caret_on = true
+                        dirty = true
+                    } else if vk == win32.VK_UP {
+                        if state.selected > 0u64 {
+                            state.selected -= 1u64
+                            dirty = true
                         }
-                        if state.want_query_send {
-                            state.want_query_send = false
-                            let _ = resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
-                            let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.query.clone(), stop: false })
+                    } else if vk == win32.VK_DOWN {
+                        if state.rows.len() > 0u64 && state.selected + 1u64 < state.rows.len() {
+                            state.selected += 1u64
+                            dirty = true
                         }
-                        if state.want_hide {
-                            state.want_hide = false
-                            state.visible = false
-                            sh.set_visible(false)
-                        }
-                        if state.want_open_mode != 0u8 {
-                            let mode_open = state.want_open_mode
-                            state.want_open_mode = 0u8
-                            if state.selected < state.rows.len() {
-                                let target = state.rows[state.selected].path.clone()
-                                let is_uri = state.rows[state.selected].is_builtin || is_builtin_uri(target)
-                                let reveal = mode_open == 2u8
-                                if reveal && is_uri {
-                                    ()
+                    } else if vk == win32.VK_RETURN {
+                        if state.selected < state.rows.len() {
+                            let target = state.rows[state.selected].path.clone()
+                            let launched_q = state.editor.text.clone()
+                            let is_uri = state.rows[state.selected].is_builtin || is_builtin_uri(target)
+                            if !(ctrl && is_uri) {
+                                state.visible = false
+                                canvas.set_visible(false)
+                                if ctrl {
+                                    let _ = win32.reveal_in_explorer(target)
                                 } else {
-                                    state.visible = false
-                                    sh.set_visible(false)
-                                    if reveal {
-                                        let _ = win32.reveal_in_explorer(target)
-                                    } else {
-                                        let _ = win32.open_path_shell(target)
-                                    }
+                                    let _ = win32.open_path_shell(target)
+                                    record_launch_if_enabled(mut history, history_path, learn_history, target, launched_q)
                                 }
                             }
                         }
-                        dirty = true
+                    }
+                } else if state.visible && ev.kind == 5u32 {
+                    // WM_CHAR (Space, ASCII, accented letters, IME-committed Unicode!)
+                    let unit = (ev.wparam & 0xFFFFu64).to_u16()
+                    if state.editor.on_utf16_char(unit) {
+                        query_changed = true
+                    }
+                } else if state.visible && ev.kind == 6u32 {
+                    // WM_LBUTTONDOWN: click row to select & open.
+                    let my = ((ev.lparam >> 16) & 0xFFFFi64).to_i32()
+                    let y0 = scale_px(TOP_ACCENT_H.to_i32() + SEARCH_ROW_H.to_i32(), dpi) + scale_px(1, dpi)
+                    if !state.connected || state.indexing {
+                        y0 += scale_px(OFFLINE_BAR_H.to_i32(), dpi) + scale_px(1, dpi)
+                    }
+                    if state.showing_recent && state.rows.len() > 0u64 && state.editor.text.len() == 0u64 {
+                        y0 += scale_px(RECENT_HEADER_H.to_i32(), dpi) + scale_px(1, dpi)
+                    }
+                    let rh = scale_px(ROW_H.to_i32(), dpi)
+                    if my >= y0 && state.rows.len() > 0u64 {
+                        let off_row = ((my - y0) / rh).to_u64()
+                        let start_i: u64 = if state.selected >= VISIBLE_ROWS_CAP { state.selected - VISIBLE_ROWS_CAP + 1u64 } else { 0u64 }
+                        let hit_i = start_i + off_row
+                        if hit_i < state.rows.len() {
+                            state.selected = hit_i
+                            let target = state.rows[hit_i].path.clone()
+                            let launched_q = state.editor.text.clone()
+                            state.visible = false
+                            canvas.set_visible(false)
+                            let _ = win32.open_path_shell(target)
+                            record_launch_if_enabled(mut history, history_path, learn_history, target, launched_q)
+                        }
                     }
                 }
+
+                if query_changed {
+                    state.query_gen += 1u64
+                    state.selected = 0u64
+                    state.caret_on = true
+                    last_blink_ns = std.perf.now_ns()
+                    if state.editor.text.len() == 0u64 {
+                        state.rows.clear()
+                        state.total_matches = 0u64
+                        state.searching = false
+                        state.showing_recent = false
+                        if state.connected && !state.indexing {
+                            let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: "", is_recent: true, stop: false })
+                        }
+                    } else {
+                        state.searching = true
+                        state.showing_recent = false
+                        let bi_rows = merge_builtins_into_rows(state.editor.text, Vec.new<ResultRow>())
+                        apply_history_boost_and_sort(mut bi_rows, history, state.editor.text, now_unix_secs(), learn_history)
+                        state.rows = bi_rows
+                        resolve_row_icons(mut state.rows, mut icon_cache, mut icon_requested, icon_req_tx, local_app_data)
+                        let _ = req_tx.try_send(WorkerReq { gen: state.query_gen, query: state.editor.text.clone(), is_recent: false, stop: false })
+                    }
+                    dirty = true
+                }
+
                 if should_quit { break }
             }
 
-            let _ = req_tx.try_send(WorkerReq { gen: 0u64, query: "", stop: true })
+            let _ = req_tx.try_send(WorkerReq { gen: 0u64, query: "", is_recent: false, stop: true })
             let _ = icon_req_tx.try_send(IconReq { key: "", shell_path: "", is_dir: false, use_attrs: false, stop: true })
             std.sync.Channel.close(req_ch)
             std.sync.Channel.close(resp_ch)
@@ -1163,6 +1318,16 @@ pub fn main() -> u8 {
             let _ = worker.join_ok()
             let _ = icon_worker.join_ok()
         }
+
+        // Destroy all cached HICON handles cleanly on exit.
+        let ki: u64 = 0u64
+        while ki < hicons.len() {
+            if hicons[ki] != 0u64 {
+                win32.destroy_hicon(hicons[ki])
+            }
+            ki += 1u64
+        }
+
         std.sync.Sink.release(move req_tx)
         std.sync.Sink.release(move resp_tx)
         std.sync.Sink.release(move icon_req_tx)

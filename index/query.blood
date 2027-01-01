@@ -1,0 +1,1077 @@
+/// Everything-grade pure-Blood query parser and executor (`Index.search_parsed`).
+///
+/// Supports:
+/// - Multi-term AND separated by whitespace (e.g. `"pdf resume"`)
+/// - `!exclude` negation (e.g. `"chrome !dll"`, `!"foo bar"`)
+/// - `"quoted phrase"` literal match with spaces
+/// - `ext:pdf` and `*.pdf` suffix filters (and `!ext:dll` / `!*.dll` exclusions)
+/// - `folder:` / `file:` kind filters (bare or with term, e.g. `folder:downloads`)
+/// - `path:downloads` or any term containing `\` (lazy full-path match against candidates)
+/// - `case:` case-sensitive override (bare or with term, e.g. `case:ReadMe`)
+/// - Smart extension noise penalty (`-400` for `.dll`, `.pyd`, `.sys`, `.browser`, `.mui`,
+///   `.cat`, `.pak`, `.dat`, `.etl` unless explicitly typed or requested via `ext:`)
+/// - Unicode case-insensitive fallback for non-ASCII queries (keeping ASCII `u8x32` SIMD intact!)
+/// - Bounded typo-tolerance fallback (edit distance <= 1 for len 3..=5, <= 2 for len >= 6)
+///   over `TIER_HOT_APP` / `TIER_PROG` entries ONLY when normal search returns `< 5` hits.
+namespace index
+
+pub const KIND_ANY: u8 = 0u8
+pub const KIND_FILE: u8 = 1u8
+pub const KIND_FOLDER: u8 = 2u8
+pub const NOISE_EXT_PENALTY: i32 = -400
+pub const TYPO_FALLBACK_THRESHOLD: u64 = 5u64
+
+pub struct ParsedQuery {
+    pub terms: Vec<str>
+    pub excludes: Vec<str>
+    pub ext_filter: str
+    pub exclude_exts: Vec<str>
+    pub path_filters: Vec<str>
+    pub filter_kind: u8
+    pub case_sensitive: bool
+    pub is_ascii: bool
+    pub has_quoted: bool
+    pub primary_idx: u64
+    pub filter_sig: str
+}
+
+fn is_ascii_str(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) >= 0x80u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+priv fn strip_leading_dot(s: str) -> str {
+    if s.len() > 0u64 && s.byte(0u64) == '.' {
+        s[1u64..s.len()].clone()
+    } else {
+        s.clone()
+    }
+}
+
+priv fn normalize_token(s: str, case_sensitive: bool) -> str {
+    if case_sensitive {
+        s.clone()
+    } else if is_ascii_str(s) {
+        std.text.ascii_lower_str(s)
+    } else {
+        s.clone()
+    }
+}
+
+priv fn contains_backslash(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == '\\' { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Decodes one UTF-8 scalar value from `s[pos..]`, returning `(codepoint, next_pos)`.
+pub fn decode_utf8_cp(s: [u8], pos: u64) -> (u32, u64) {
+    let n = s.len()
+    if pos >= n { return (0u32, n) }
+    let b0 = s[pos]
+    if b0 < 0x80u8 {
+        return (b0.to_u32(), pos + 1u64)
+    }
+    if (b0 & 0xE0u8) == 0xC0u8 && pos + 1u64 < n {
+        let b1 = s[pos + 1u64]
+        if (b1 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x1Fu8).to_u32() << 6) | (b1 & 0x3Fu8).to_u32()
+            return (cp, pos + 2u64)
+        }
+    }
+    if (b0 & 0xF0u8) == 0xE0u8 && pos + 2u64 < n {
+        let b1 = s[pos + 1u64]
+        let b2 = s[pos + 2u64]
+        if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x0Fu8).to_u32() << 12)
+                | ((b1 & 0x3Fu8).to_u32() << 6)
+                | (b2 & 0x3Fu8).to_u32()
+            return (cp, pos + 3u64)
+        }
+    }
+    if (b0 & 0xF8u8) == 0xF0u8 && pos + 3u64 < n {
+        let b1 = s[pos + 1u64]
+        let b2 = s[pos + 2u64]
+        let b3 = s[pos + 3u64]
+        if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 && (b3 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x07u8).to_u32() << 18)
+                | ((b1 & 0x3Fu8).to_u32() << 12)
+                | ((b2 & 0x3Fu8).to_u32() << 6)
+                | (b3 & 0x3Fu8).to_u32()
+            return (cp, pos + 4u64)
+        }
+    }
+    (b0.to_u32(), pos + 1u64)
+}
+
+/// Simple Unicode case folding for ASCII, Latin-1, common Latin Extended, Greek, and Cyrillic.
+pub fn fold_unicode_cp(cp: u32) -> u32 {
+    if cp >= 0x41u32 && cp <= 0x5Au32 { return cp + 32u32 }
+    if cp >= 0xC0u32 && cp <= 0xD6u32 { return cp + 32u32 }
+    if cp >= 0xD8u32 && cp <= 0xDEu32 { return cp + 32u32 }
+    if cp == 0x152u32 { return 0x153u32 } // Œ -> œ
+    if cp == 0x160u32 { return 0x161u32 } // Š -> š
+    if cp == 0x178u32 { return 0xFFu32 }  // Ÿ -> ÿ
+    if cp == 0x17Du32 { return 0x17Eu32 } // Ž -> ž
+    if cp >= 0x391u32 && cp <= 0x3A1u32 { return cp + 32u32 } // Greek Α..Ρ
+    if cp >= 0x3A3u32 && cp <= 0x3A9u32 { return cp + 32u32 } // Greek Σ..Ω
+    if cp == 0x401u32 { return 0x451u32 } // Cyrillic Ё -> ё
+    if cp >= 0x410u32 && cp <= 0x42Fu32 { return cp + 32u32 } // Cyrillic А..Я
+    cp
+}
+
+priv fn to_folded_cps(s: [u8], case_sensitive: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(s.len())
+    let p: u64 = 0u64
+    let n = s.len()
+    while p < n {
+        let (cp, next_p) = decode_utf8_cp(s, p)
+        out.push(if case_sensitive { cp } else { fold_unicode_cp(cp) })
+        p = next_p
+    }
+    out
+}
+
+/// Finds first substring match of `needle` inside `hay` returning codepoint offset, or `.None`.
+priv fn find_cp_slice(hay: [u32], needle: [u32]) -> Option<u64> {
+    let hlen = hay.len()
+    let nlen = needle.len()
+    if nlen == 0u64 { return .Some(0u64) }
+    if hlen < nlen { return .None }
+    let max_i = hlen - nlen
+    let i: u64 = 0u64
+    while i <= max_i {
+        if hay[i] == needle[0] {
+            let k: u64 = 1u64
+            let ok = true
+            while k < nlen {
+                if hay[i + k] != needle[k] {
+                    ok = false
+                    break
+                }
+                k += 1u64
+            }
+            if ok { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds first substring match in raw bytes (ASCII case-insensitive or exact case-sensitive).
+/// Returns byte offset inside `hay`, or `.None`.
+priv fn find_bytes(hay: [u8], needle: [u8], case_sensitive: bool) -> Option<u64> {
+    let hlen = hay.len()
+    let nlen = needle.len()
+    if nlen == 0u64 { return .Some(0u64) }
+    if hlen < nlen { return .None }
+    let max_i = hlen - nlen
+    let i: u64 = 0u64
+    if case_sensitive {
+        let n0 = needle[0]
+        while i <= max_i {
+            if hay[i] == n0 {
+                let k: u64 = 1u64
+                let ok = true
+                while k < nlen {
+                    if hay[i + k] != needle[k] {
+                        ok = false
+                        break
+                    }
+                    k += 1u64
+                }
+                if ok { return .Some(i) }
+            }
+            i += 1u64
+        }
+    } else {
+        let n0 = ascii_lower(needle[0])
+        while i <= max_i {
+            if ascii_lower(hay[i]) == n0 {
+                let k: u64 = 1u64
+                let ok = true
+                while k < nlen {
+                    if ascii_lower(hay[i + k]) != ascii_lower(needle[k]) {
+                        ok = false
+                        break
+                    }
+                    k += 1u64
+                }
+                if ok { return .Some(i) }
+            }
+            i += 1u64
+        }
+    }
+    .None
+}
+
+priv fn contains_term(hay: [u8], needle: str, case_sensitive: bool, ascii_mode: bool) -> bool {
+    if ascii_mode && is_ascii_str(needle) {
+        return find_bytes(hay, needle, case_sensitive) is .Some(_)
+    }
+    let hcp = to_folded_cps(hay, case_sensitive)
+    let ncp = to_folded_cps(needle, case_sensitive)
+    find_cp_slice(hcp.view_of(), ncp.view_of()) is .Some(_)
+}
+
+priv fn eq_ext_ci_no_dot(hay: [u8], dot_off: u64, end: u64, ext_no_dot: [u8]) -> bool {
+    let ext_len = end - (dot_off + 1u64)
+    if ext_len != ext_no_dot.len() { return false }
+    let i: u64 = 0u64
+    while i < ext_len {
+        if ascii_lower(hay[dot_off + 1u64 + i]) != ascii_lower(ext_no_dot[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns dot byte index of the final extension inside `hay[start..end]`, or `end` if none.
+priv fn final_dot_offset(hay: [u8], start: u64, end: u64) -> u64 {
+    let p = end
+    while p > start {
+        p -= 1u64
+        let b = hay[p]
+        if b == '.' {
+            if p == start { return end } // leading dot like ".git" is not an extension
+            return p
+        }
+        if end - p > 24u64 { return end }
+    }
+    end
+}
+
+priv fn matches_ext_filter(hay: [u8], start: u64, end: u64, ext_no_dot: str) -> bool {
+    if ext_no_dot.len() == 0u64 { return true }
+    let dot = final_dot_offset(hay, start, end)
+    if dot >= end { return false }
+    eq_ext_ci_no_dot(hay, dot, end, ext_no_dot)
+}
+
+priv fn is_noise_ext(hay: [u8], dot: u64, end: u64) -> (bool, str) {
+    if eq_ext_ci_no_dot(hay, dot, end, "dll") { return (true, "dll") }
+    if eq_ext_ci_no_dot(hay, dot, end, "pyd") { return (true, "pyd") }
+    if eq_ext_ci_no_dot(hay, dot, end, "sys") { return (true, "sys") }
+    if eq_ext_ci_no_dot(hay, dot, end, "browser") { return (true, "browser") }
+    if eq_ext_ci_no_dot(hay, dot, end, "mui") { return (true, "mui") }
+    if eq_ext_ci_no_dot(hay, dot, end, "cat") { return (true, "cat") }
+    if eq_ext_ci_no_dot(hay, dot, end, "pak") { return (true, "pak") }
+    if eq_ext_ci_no_dot(hay, dot, end, "dat") { return (true, "dat") }
+    if eq_ext_ci_no_dot(hay, dot, end, "etl") { return (true, "etl") }
+    (false, "")
+}
+
+priv fn query_mentions_ext(pq: ParsedQuery, ext_no_dot: str) -> bool {
+    if pq.ext_filter == ext_no_dot { return true }
+    let dot_ext = ".$ext_no_dot"
+    let i: u64 = 0u64
+    while i < pq.terms.len() {
+        let t = std.text.ascii_lower_str(pq.terms[i])
+        if t == ext_no_dot || t.contains(dot_ext) {
+            return true
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < pq.path_filters.len() {
+        let p = std.text.ascii_lower_str(pq.path_filters[j])
+        if p.contains(dot_ext) {
+            return true
+        }
+        j += 1u64
+    }
+    false
+}
+
+/// Returns `-400` (`NOISE_EXT_PENALTY`) when `hay[start..end]` has a noisy extension
+/// (`.dll`, `.pyd`, `.sys`, `.browser`, `.mui`, `.cat`, `.pak`, `.dat`, `.etl`)
+/// and the user did NOT explicitly type that extension or `ext:`.
+pub fn noise_ext_penalty(hay: [u8], start: u64, end: u64, pq: ParsedQuery) -> i32 {
+    let dot = final_dot_offset(hay, start, end)
+    if dot >= end { return 0 }
+    let (noisy, ext_name) = is_noise_ext(hay, dot, end)
+    if !noisy { return 0 }
+    if query_mentions_ext(pq, ext_name) { return 0 }
+    NOISE_EXT_PENALTY
+}
+
+/// Reads one token (either quoted `"..."` or unquoted) starting at `pos`.
+/// Returns `(token_text, was_quoted, next_pos)`.
+priv fn read_token(q: str, start_pos: u64) -> (str, bool, u64) {
+    let pos = start_pos
+    let n = q.len()
+    if pos < n && q.byte(pos) == '"' {
+        pos += 1u64
+        let start = pos
+        while pos < n && q.byte(pos) != '"' {
+            pos += 1u64
+        }
+        let tok = q[start..pos].clone()
+        if pos < n && q.byte(pos) == '"' { pos += 1u64 }
+        return (tok, true, pos)
+    }
+    let start = pos
+    while pos < n && !is_ws(q.byte(pos)) {
+        // Handle inline quote after prefix like path:"program files" or !"foo bar".
+        if q.byte(pos) == '"' {
+            let prefix = q[start..pos].clone()
+            pos += 1u64
+            let qs = pos
+            while pos < n && q.byte(pos) != '"' {
+                pos += 1u64
+            }
+            let inner = q[qs..pos].clone()
+            if pos < n && q.byte(pos) == '"' { pos += 1u64 }
+            let combined = "$prefix$inner"
+            return (combined, true, pos)
+        }
+        pos += 1u64
+    }
+    (q[start..pos].clone(), false, pos)
+}
+
+priv fn build_filter_sig(pq: ParsedQuery) -> str {
+    let out = ""
+    if pq.excludes.len() > 0u64 {
+        out = "$out!:"
+        let i: u64 = 0u64
+        while i < pq.excludes.len() {
+            if i > 0u64 { out = "$out," }
+            out = "$out${pq.excludes[i]}"
+            i += 1u64
+        }
+    }
+    if pq.exclude_exts.len() > 0u64 {
+        out = "$out|!e:"
+        let i: u64 = 0u64
+        while i < pq.exclude_exts.len() {
+            if i > 0u64 { out = "$out," }
+            out = "$out${pq.exclude_exts[i]}"
+            i += 1u64
+        }
+    }
+    if pq.path_filters.len() > 0u64 {
+        out = "$out|p:"
+        let i: u64 = 0u64
+        while i < pq.path_filters.len() {
+            if i > 0u64 { out = "$out," }
+            out = "$out${pq.path_filters[i]}"
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Parses a user query string into structured filters and terms.
+pub fn parse_query(query: str) -> ParsedQuery {
+    let raw_terms: Vec<str> = Vec.new<str>()
+    let raw_excludes: Vec<str> = Vec.new<str>()
+    let raw_paths: Vec<str> = Vec.new<str>()
+    let exclude_exts: Vec<str> = Vec.new<str>()
+    let ext_filter = ""
+    let filter_kind: u8 = KIND_ANY
+    let case_sensitive = false
+    let has_quoted = false
+
+    let n = query.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        while pos < n && is_ws(query.byte(pos)) {
+            pos += 1u64
+        }
+        if pos >= n { break }
+        let (tok, quoted, next_pos) = read_token(query, pos)
+        pos = next_pos
+        if quoted { has_quoted = true }
+        if tok.len() == 0u64 { continue }
+
+        if quoted {
+            if tok.len() > 1u64 && tok.byte(0u64) == '!' {
+                let inner = tok[1u64..tok.len()].clone()
+                if inner.len() > 0u64 { raw_excludes.push(inner) }
+            } else {
+                let low_tok = std.text.ascii_lower_str(tok)
+                if low_tok.starts_with("path:") {
+                    let pv = tok[5u64..tok.len()].clone()
+                    if pv.len() > 0u64 { raw_paths.push(pv) }
+                } else {
+                    raw_terms.push(tok)
+                }
+            }
+            continue
+        }
+
+        // Unquoted token: check prefix operators.
+        if tok.byte(0u64) == '!' {
+            let rest = tok[1u64..tok.len()].clone()
+            if rest.len() == 0u64 { continue }
+            let rest_lo = std.text.ascii_lower_str(rest)
+            if rest_lo.starts_with("ext:") {
+                let ev = strip_leading_dot(rest_lo[4u64..rest_lo.len()].clone())
+                if ev.len() > 0u64 { exclude_exts.push(ev) }
+            } else if rest.starts_with("*.") && rest.len() > 2u64 {
+                let ev = strip_leading_dot(rest_lo[2u64..rest_lo.len()].clone())
+                if ev.len() > 0u64 { exclude_exts.push(ev) }
+            } else {
+                raw_excludes.push(rest)
+            }
+            continue
+        }
+
+        let lo = std.text.ascii_lower_str(tok)
+        if lo.starts_with("ext:") {
+            let ev = strip_leading_dot(lo[4u64..lo.len()].clone())
+            if ev.len() > 0u64 { ext_filter = ev }
+        } else if lo.starts_with("*.") && lo.len() > 2u64 {
+            let ev = strip_leading_dot(lo[2u64..lo.len()].clone())
+            if ev.len() > 0u64 { ext_filter = ev }
+        } else if lo.starts_with("folder:") {
+            filter_kind = KIND_FOLDER
+            let fv = tok[7u64..tok.len()].clone()
+            if fv.len() > 0u64 { raw_terms.push(fv) }
+        } else if lo.starts_with("file:") {
+            filter_kind = KIND_FILE
+            let fv = tok[5u64..tok.len()].clone()
+            if fv.len() > 0u64 { raw_terms.push(fv) }
+        } else if lo.starts_with("path:") {
+            let pv = tok[5u64..tok.len()].clone()
+            if pv.len() > 0u64 { raw_paths.push(pv) }
+        } else if lo.starts_with("case:") {
+            case_sensitive = true
+            let cv = tok[5u64..tok.len()].clone()
+            if cv.len() > 0u64 { raw_terms.push(cv) }
+        } else if contains_backslash(tok) {
+            raw_paths.push(tok)
+        } else {
+            raw_terms.push(tok)
+        }
+    }
+
+    // Second pass: normalize case according to final `case_sensitive` flag so token order never matters.
+    let terms: Vec<str> = Vec.with_capacity<str>(raw_terms.len())
+    let excludes: Vec<str> = Vec.with_capacity<str>(raw_excludes.len())
+    let path_filters: Vec<str> = Vec.with_capacity<str>(raw_paths.len())
+    let all_ascii = is_ascii_str(ext_filter)
+
+    let primary_idx: u64 = 0u64
+    let best_len: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw_terms.len() {
+        let t = normalize_token(raw_terms[i], case_sensitive)
+        if !is_ascii_str(t) { all_ascii = false }
+        if t.len() > best_len {
+            best_len = t.len()
+            primary_idx = i
+        }
+        terms.push(t)
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < raw_excludes.len() {
+        let e = normalize_token(raw_excludes[j], case_sensitive)
+        if !is_ascii_str(e) { all_ascii = false }
+        excludes.push(e)
+        j += 1u64
+    }
+    let k: u64 = 0u64
+    while k < raw_paths.len() {
+        let p = normalize_token(raw_paths[k], case_sensitive)
+        if !is_ascii_str(p) { all_ascii = false }
+        path_filters.push(p)
+        k += 1u64
+    }
+
+    let pq = ParsedQuery {
+        terms: move terms
+        excludes: move excludes
+        ext_filter
+        exclude_exts: move exclude_exts
+        path_filters: move path_filters
+        filter_kind
+        case_sensitive
+        is_ascii: all_ascii
+        has_quoted
+        primary_idx
+        filter_sig: ""
+    }
+    pq.filter_sig = build_filter_sig(pq)
+    pq
+}
+
+/// Bounded Damerau-Levenshtein distance (supports insertions, deletions, substitutions,
+/// and adjacent transpositions like `chorme` -> `chrome`).
+/// Returns `max_dist + 1` as soon as distance exceeds `max_dist`.
+pub fn bounded_damerau_dist(a: [u8], b: [u8], max_dist: u64) -> u64 {
+    let alen = a.len()
+    let blen = b.len()
+    let diff = if alen >= blen { alen - blen } else { blen - alen }
+    if diff > max_dist { return max_dist + 1u64 }
+    if alen == 0u64 { return blen }
+    if blen == 0u64 { return alen }
+    if alen > 64u64 || blen > 64u64 { return max_dist + 1u64 }
+
+    let cols = blen + 1u64
+    let dp: Vec<u64> = Vec.filled<u64>((alen + 1u64) * cols, max_dist + 1u64)
+    let i: u64 = 0u64
+    while i <= alen {
+        dp[i * cols] = i
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j <= blen {
+        dp[j] = j
+        j += 1u64
+    }
+
+    i = 1u64
+    while i <= alen {
+        let row_min = max_dist + 1u64
+        let ai = ascii_lower(a[i - 1u64])
+        j = 1u64
+        while j <= blen {
+            let bj = ascii_lower(b[j - 1u64])
+            let cost: u64 = if ai == bj { 0u64 } else { 1u64 }
+            let del = dp[(i - 1u64) * cols + j] + 1u64
+            let ins = dp[i * cols + (j - 1u64)] + 1u64
+            let sub = dp[(i - 1u64) * cols + (j - 1u64)] + cost
+            let best = del
+            if ins < best { best = ins }
+            if sub < best { best = sub }
+            if i > 1u64 && j > 1u64 {
+                let ai_prev = ascii_lower(a[i - 2u64])
+                let bj_prev = ascii_lower(b[j - 2u64])
+                if ai == bj_prev && ai_prev == bj {
+                    let tr = dp[(i - 2u64) * cols + (j - 2u64)] + 1u64
+                    if tr < best { best = tr }
+                }
+            }
+            dp[i * cols + j] = best
+            if best < row_min { row_min = best }
+            j += 1u64
+        }
+        if row_min > max_dist { return max_dist + 1u64 }
+        i += 1u64
+    }
+    dp[alen * cols + blen]
+}
+
+priv fn entry_passes_kind_and_ext(e: Entry, name: [u8], pq: ParsedQuery) -> bool {
+    if pq.filter_kind == KIND_FILE && e.is_dir() { return false }
+    if pq.filter_kind == KIND_FOLDER && !e.is_dir() { return false }
+    if pq.ext_filter.len() > 0u64 {
+        if e.is_dir() { return false }
+        if !matches_ext_filter(name, 0u64, name.len(), pq.ext_filter) { return false }
+    }
+    let ei: u64 = 0u64
+    while ei < pq.exclude_exts.len() {
+        if !e.is_dir() && matches_ext_filter(name, 0u64, name.len(), pq.exclude_exts[ei]) {
+            return false
+        }
+        ei += 1u64
+    }
+    true
+}
+
+priv fn entry_passes_excludes(name: [u8], pq: ParsedQuery) -> bool {
+    let i: u64 = 0u64
+    while i < pq.excludes.len() {
+        if contains_term(name, pq.excludes[i], pq.case_sensitive, pq.is_ascii) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn entry_passes_other_terms(name: [u8], pq: ParsedQuery, skip_idx: u64) -> bool {
+    let i: u64 = 0u64
+    while i < pq.terms.len() {
+        if i != skip_idx {
+            if !contains_term(name, pq.terms[i], pq.case_sensitive, pq.is_ascii) {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn entry_passes_path_filters(idx: Index, entry_idx: u32, pq: ParsedQuery, mut path_buf: Vec<u8>) -> bool {
+    if pq.path_filters.len() == 0u64 { return true }
+    let ok = idx.build_path(entry_idx, mut path_buf)
+    if !ok { return false }
+    let pview = path_buf.view_of()
+    let i: u64 = 0u64
+    while i < pq.path_filters.len() {
+        if !contains_term(pview, pq.path_filters[i], pq.case_sensitive, pq.is_ascii) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Evaluates an entry against all `ParsedQuery` constraints given a matched anchor offset `match_off`.
+@overflow(wrap)
+priv fn eval_parsed_entry(
+    idx: Index,
+    entry_idx: u32,
+    e: Entry,
+    hay: [u8],
+    start: u64,
+    end: u64,
+    match_off: u64,
+    anchor_len: u64,
+    pq: ParsedQuery,
+    limit: u64,
+    mut path_buf: Vec<u8>,
+    mut matches: u64,
+    mut hits: Vec<SearchHit>,
+    mut next_cache: Vec<u32>,
+    mut overflowed: bool,
+    record_cache: bool,
+) {
+    let name = hay[start..end]
+    if !entry_passes_kind_and_ext(e, name, pq) { return }
+    if !entry_passes_excludes(name, pq) { return }
+    if pq.terms.len() > 1u64 && !entry_passes_other_terms(name, pq, pq.primary_idx) { return }
+    if pq.path_filters.len() > 0u64 && !entry_passes_path_filters(idx, entry_idx, pq, mut path_buf) { return }
+
+    if record_cache {
+        if next_cache.len() < SEARCH_CACHE_CAP {
+            next_cache.push(entry_idx)
+        } else {
+            overflowed = true
+        }
+    }
+
+    matches += 1u64
+    let sc = score_match(hay, start, end, match_off, anchor_len, e.flags)
+    if !e.is_dir() {
+        sc += noise_ext_penalty(hay, start, end, pq)
+    }
+    if hits.len() < limit || sc >= hits[hits.len() - 1u64].score {
+        insert_top_hit(mut hits, limit, SearchHit {
+            entry_idx
+            score: sc
+            is_dir: e.is_dir()
+        })
+    }
+}
+
+priv fn hits_contains(hits: [SearchHit], entry_idx: u32) -> bool {
+    let i: u64 = 0u64
+    while i < hits.len() {
+        if hits[i].entry_idx == entry_idx { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn contains_dot(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == '.' { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Runs bounded typo-tolerance fallback over `TIER_HOT_APP` / `TIER_PROG` entries ONLY
+/// when normal search returned fewer than `TYPO_FALLBACK_THRESHOLD` (5) hits.
+@overflow(wrap)
+priv fn run_typo_fallback(
+    idx: Index,
+    pq: ParsedQuery,
+    skip_mask: u16,
+    limit: u64,
+    mut matches: u64,
+    mut hits: Vec<SearchHit>,
+) {
+    if hits.len() >= TYPO_FALLBACK_THRESHOLD || hits.len() >= limit { return }
+    if pq.terms.len() != 1u64 || !pq.is_ascii || pq.case_sensitive || pq.has_quoted
+        || pq.ext_filter.len() > 0u64 || pq.path_filters.len() > 0u64
+    {
+        return
+    }
+    let anchor = pq.terms[0]
+    let qlen = anchor.len()
+    if qlen < 3u64 || qlen > 48u64 || contains_dot(anchor) { return }
+    let max_dist: u64 = if qlen <= 5u64 { 1u64 } else { 2u64 }
+
+    let ents = idx.entries.view_of()
+    let hay = idx.names.view_of()
+    let n = ents.len()
+    let i: u64 = 1u64
+    while i < n {
+        let e = ents[i]
+        if (e.flags & skip_mask) != 0u16 {
+            i += 1u64
+            continue
+        }
+        let tier = e.tier()
+        if tier != TIER_HOT_APP && tier != TIER_PROG {
+            i += 1u64
+            continue
+        }
+        let start = e.name_off.to_u64()
+        let end = start + e.name_len.to_u64()
+        let name = hay[start..end]
+        if !entry_passes_kind_and_ext(e, name, pq) || !entry_passes_excludes(name, pq) {
+            i += 1u64
+            continue
+        }
+        if !e.is_dir() && noise_ext_penalty(hay, start, end, pq) < 0 {
+            i += 1u64
+            continue
+        }
+        let dot = final_dot_offset(hay, start, end)
+        let stem = hay[start..dot]
+        let d_stem = bounded_damerau_dist(anchor, stem, max_dist)
+        let d_full = bounded_damerau_dist(anchor, name, max_dist)
+        let d = if d_stem < d_full { d_stem } else { d_full }
+        if d > 0u64 && d <= max_dist {
+            let ei = i.to_u32()
+            if !hits_contains(hits.view_of(), ei) {
+                let sc: i32 = 250 + tier_score_adj(e.flags) - (d.to_i32() * 200)
+                if (e.flags & FLAG_APP_OR_LNK) != 0u16 { sc += 300 }
+                if !e.is_dir() { sc += noise_ext_penalty(hay, start, end, pq) }
+                matches += 1u64
+                insert_top_hit(mut hits, limit, SearchHit {
+                    entry_idx: ei
+                    score: sc
+                    is_dir: e.is_dir()
+                })
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Checks bytes `1..last_off` of a case-sensitive candidate match inside `hay[cand..cand+qlen]`.
+@inline
+@overflow(wrap)
+priv fn match_middle_cs(hay: [u8], cand: u64, q: [u8], last_off: u64) -> bool {
+    let k: u64 = 1u64
+    while k < last_off {
+        if hay[cand + k] != q[k] { return false }
+        k += 1u64
+    }
+    true
+}
+
+/// Searches `idx` using the full Everything-grade query parser (`ParsedQuery`) and incremental
+/// prefix narrowing cache (`SearchCache`).
+/// Keeps existing `Index.search` / `Index.search_top20` untouched.
+@overflow(wrap)
+pub fn Index.search_parsed(
+    idx: Index,
+    mut sc: SearchCache,
+    query: str,
+    limit: u64,
+) -> (Vec<SearchHit>, u64) {
+    let hits: Vec<SearchHit> = Vec.with_capacity<SearchHit>(limit)
+    sc.used_last = false
+    if limit == 0u64 {
+        return (move hits, 0u64)
+    }
+    let pq = parse_query(query)
+    if pq.terms.len() == 0u64
+        && pq.ext_filter.len() == 0u64
+        && pq.filter_kind == KIND_ANY
+        && pq.path_filters.len() == 0u64
+        && pq.excludes.len() == 0u64
+        && pq.exclude_exts.len() == 0u64
+    {
+        return (move hits, 0u64)
+    }
+
+    let ents = idx.entries.view_of()
+    let hay = idx.names.view_of()
+    let n_all = ents.len()
+    let skip_mask = if idx.show_other_users {
+        FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL
+    } else {
+        FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL | FLAG_OTHER_USER
+    }
+    let skip_junk = !idx.index_junk
+    let path_buf: Vec<u8> = Vec.with_capacity<u8>(256u64)
+    let matches: u64 = 0u64
+
+    // Case 1: No positive filename terms (e.g. `ext:pdf`, `folder:`, `path:downloads`).
+    if pq.terms.len() == 0u64 {
+        sc.clear()
+        let i: u64 = 1u64
+        while i < n_all {
+            let e = ents[i]
+            if (e.flags & skip_mask) == 0u16 && (!skip_junk || e.tier() != TIER_JUNK) {
+                let start = e.name_off.to_u64()
+                let end = start + e.name_len.to_u64()
+                let dummy_cache: Vec<u32> = Vec.new<u32>()
+                let dummy_ov = false
+                eval_parsed_entry(
+                    idx, i.to_u32(), e, hay, start, end, 0u64, 0u64, pq, limit,
+                    mut path_buf, mut matches, mut hits, mut dummy_cache, mut dummy_ov, false,
+                )
+            }
+            i += 1u64
+        }
+        return (move hits, matches)
+    }
+
+    let anchor = pq.terms[pq.primary_idx]
+    let qlen = anchor.len()
+    let can_narrow = sc.can_narrow(idx, anchor, pq.case_sensitive, pq.filter_kind, pq.ext_filter, pq.filter_sig)
+    let next_cache: Vec<u32> = Vec.with_capacity<u32>(if can_narrow { sc.entries.len() } else { 256u64 })
+    let overflowed = false
+
+    // Case 2: Incremental SearchCache narrowing (scan ONLY previous matching entry_idx list!).
+    if can_narrow {
+        sc.used_last = true
+        let ci: u64 = 0u64
+        let clen = sc.entries.len()
+        while ci < clen {
+            let ei = sc.entries[ci]
+            let eu = ei.to_u64()
+            if eu < n_all {
+                let e = ents[eu]
+                if (e.flags & skip_mask) == 0u16 && (!skip_junk || e.tier() != TIER_JUNK) {
+                    let start = e.name_off.to_u64()
+                    let end = start + e.name_len.to_u64()
+                    let name = hay[start..end]
+                    let m_off: Option<u64> = if pq.is_ascii {
+                        find_bytes(name, anchor, pq.case_sensitive)
+                    } else {
+                        let hcp = to_folded_cps(name, pq.case_sensitive)
+                        let ncp = to_folded_cps(anchor, pq.case_sensitive)
+                        find_cp_slice(hcp.view_of(), ncp.view_of())
+                    }
+                    match m_off {
+                        .Some(off) => {
+                            eval_parsed_entry(
+                                idx, ei, e, hay, start, end, off, qlen, pq, limit,
+                                mut path_buf, mut matches, mut hits, mut next_cache, mut overflowed, true,
+                            )
+                        }
+                        .None => ()
+                    }
+                }
+            }
+            ci += 1u64
+        }
+    } else if pq.is_ascii && qlen > 0u64 && hay.len() >= qlen {
+        // Case 3: Full fast ASCII 32-byte SIMD scan over base region + tail entries.
+        let scan_end = if idx.tail_start_off > 0u64 && idx.tail_start_off <= hay.len() {
+            idx.tail_start_off
+        } else if idx.tail_entry_idxs.len() > 0u64 {
+            0u64
+        } else {
+            hay.len()
+        }
+        let n_base = idx.base_frn_count
+        if n_base > n_all { n_base = n_all }
+        let last_off = qlen - 1u64
+        let q0 = anchor.byte(0u64)
+        let qlast = anchor.byte(last_off)
+        let q0_alt = if pq.case_sensitive { q0 } else { ascii_upper_of_lower(q0) }
+        let qlast_alt = if pq.case_sensitive { qlast } else { ascii_upper_of_lower(qlast) }
+
+        let v_q0 = std.simd.u8x32.splat(q0)
+        let v_q0_alt = std.simd.u8x32.splat(q0_alt)
+        let v_qlast = std.simd.u8x32.splat(qlast)
+        let v_qlast_alt = std.simd.u8x32.splat(qlast_alt)
+
+        let cur_i: u64 = 1u64
+        let last_hit_i: u64 = 0u64
+
+        if scan_end >= qlen {
+            let max_start = scan_end - qlen + 1u64
+            let pos: u64 = 0u64
+
+            while pos + 32u64 <= max_start {
+                let c0 = std.simd.u8x32.load(hay, pos)
+                let m0 = if pq.case_sensitive {
+                    c0 == v_q0
+                } else {
+                    (c0 == v_q0) | (c0 == v_q0_alt)
+                }
+                let mask: u32 = if qlen == 1u64 {
+                    std.simd.boolx32.bitmask(m0)
+                } else {
+                    let cl = std.simd.u8x32.load(hay, pos + last_off)
+                    let ml = if pq.case_sensitive {
+                        cl == v_qlast
+                    } else {
+                        (cl == v_qlast) | (cl == v_qlast_alt)
+                    }
+                    std.simd.boolx32.bitmask(m0 & ml)
+                }
+                if mask != 0u32 {
+                    let m = mask
+                    while m != 0u32 {
+                        let bit = std.u32.trailing_zeros(m)
+                        m = m & (m - 1u32)
+                        let cand = pos + bit.to_u64()
+                        while cur_i < n_base {
+                            let ce = ents[cur_i]
+                            let cs = ce.name_off.to_u64()
+                            if cs >= scan_end {
+                                cur_i += 1u64
+                                continue
+                            }
+                            if cand < cs + ce.name_len.to_u64() { break }
+                            cur_i += 1u64
+                        }
+                        if cur_i >= n_base || cur_i == last_hit_i { continue }
+                        let e = ents[cur_i]
+                        if (e.flags & skip_mask) != 0u16 { continue }
+                        if skip_junk && e.tier() == TIER_JUNK { continue }
+                        let start = e.name_off.to_u64()
+                        let end = start + e.name_len.to_u64()
+                        if cand < start || cand + qlen > end { continue }
+                        let mid_ok = if qlen <= 2u64 {
+                            true
+                        } else if pq.case_sensitive {
+                            match_middle_cs(hay, cand, anchor, last_off)
+                        } else {
+                            match_middle(hay, cand, anchor, last_off)
+                        }
+                        if !mid_ok { continue }
+                        last_hit_i = cur_i
+                        eval_parsed_entry(
+                            idx, cur_i.to_u32(), e, hay, start, end, cand - start, qlen, pq, limit,
+                            mut path_buf, mut matches, mut hits, mut next_cache, mut overflowed, true,
+                        )
+                    }
+                }
+                pos += 32u64
+            }
+
+            while pos < max_start {
+                let b0 = hay[pos]
+                if b0 == q0 || b0 == q0_alt {
+                    let bl = hay[pos + last_off]
+                    if bl == qlast || bl == qlast_alt {
+                        while cur_i < n_base {
+                            let ce = ents[cur_i]
+                            let cs = ce.name_off.to_u64()
+                            if cs >= scan_end {
+                                cur_i += 1u64
+                                continue
+                            }
+                            if pos < cs + ce.name_len.to_u64() { break }
+                            cur_i += 1u64
+                        }
+                        if cur_i < n_base && cur_i != last_hit_i {
+                            let e = ents[cur_i]
+                            if (e.flags & skip_mask) == 0u16 && (!skip_junk || e.tier() != TIER_JUNK) {
+                                let start = e.name_off.to_u64()
+                                let end = start + e.name_len.to_u64()
+                                if pos >= start && pos + qlen <= end {
+                                    let mid_ok = if qlen <= 2u64 {
+                                        true
+                                    } else if pq.case_sensitive {
+                                        match_middle_cs(hay, pos, anchor, last_off)
+                                    } else {
+                                        match_middle(hay, pos, anchor, last_off)
+                                    }
+                                    if mid_ok {
+                                        last_hit_i = cur_i
+                                        eval_parsed_entry(
+                                            idx, cur_i.to_u32(), e, hay, start, end, pos - start, qlen, pq, limit,
+                                            mut path_buf, mut matches, mut hits, mut next_cache, mut overflowed, true,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                pos += 1u64
+            }
+        }
+
+        // Tail region (live-created / live-renamed entries).
+        let ti: u64 = 0u64
+        let tlen = idx.tail_entry_idxs.len()
+        let has_offs = idx.tail_offs.len() == tlen
+        while ti < tlen {
+            let cur_ti = ti
+            let ei_u64 = idx.tail_entry_idxs[cur_ti].to_u64()
+            ti += 1u64
+            if ei_u64 >= n_all { continue }
+            let e = ents[ei_u64]
+            if (e.flags & skip_mask) != 0u16 { continue }
+            if skip_junk && e.tier() == TIER_JUNK { continue }
+            let start = e.name_off.to_u64()
+            if start < scan_end { continue }
+            if has_offs && e.name_off != idx.tail_offs[cur_ti] { continue }
+            let end = start + e.name_len.to_u64()
+            let name = hay[start..end]
+            match find_bytes(name, anchor, pq.case_sensitive) {
+                .Some(off) => {
+                    eval_parsed_entry(
+                        idx, ei_u64.to_u32(), e, hay, start, end, off, qlen, pq, limit,
+                        mut path_buf, mut matches, mut hits, mut next_cache, mut overflowed, true,
+                    )
+                }
+                .None => ()
+            }
+        }
+    } else if !pq.is_ascii && qlen > 0u64 {
+        // Case 4: Non-ASCII Unicode case-insensitive fallback (keeps fast ASCII SIMD path untouched!).
+        let anchor_cps = to_folded_cps(anchor, pq.case_sensitive)
+        let i: u64 = 1u64
+        while i < n_all {
+            let e = ents[i]
+            if (e.flags & skip_mask) == 0u16 && (!skip_junk || e.tier() != TIER_JUNK) {
+                let start = e.name_off.to_u64()
+                let end = start + e.name_len.to_u64()
+                let name = hay[start..end]
+                let hcp = to_folded_cps(name, pq.case_sensitive)
+                match find_cp_slice(hcp.view_of(), anchor_cps.view_of()) {
+                    .Some(off) => {
+                        eval_parsed_entry(
+                            idx, i.to_u32(), e, hay, start, end, off, anchor_cps.len(), pq, limit,
+                            mut path_buf, mut matches, mut hits, mut next_cache, mut overflowed, true,
+                        )
+                    }
+                    .None => ()
+                }
+            }
+            i += 1u64
+        }
+    }
+
+    // Update SearchCache for the next keystroke.
+    sc.valid = true
+    sc.overflowed = overflowed
+    sc.query_key = anchor.clone()
+    sc.case_sensitive = pq.case_sensitive
+    sc.filter_kind = pq.filter_kind
+    sc.ext_filter = pq.ext_filter.clone()
+    sc.filter_sig = pq.filter_sig.clone()
+    sc.index_junk = idx.index_junk
+    sc.show_other_users = idx.show_other_users
+    sc.compactions = idx.compactions
+    sc.tail_len = idx.tail_entry_idxs.len()
+    sc.deleted_count = idx.deleted_count
+    let _ = std.mem.replace<Vec<u32>>(mut sc.entries, move next_cache)
+
+    // Bounded typo-tolerance fallback ONLY when normal search returns < 5 hits.
+    run_typo_fallback(idx, pq, skip_mask, limit, mut matches, mut hits)
+
+    (move hits, matches)
+}

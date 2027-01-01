@@ -1,0 +1,93 @@
+namespace index
+
+test "RecentRing records newest-first, deduplicates, and wraps at MAX_RECENT" {
+    let r = RecentRing.new()
+    assert r.is_empty()
+    r.record(0u64, 100u64, false) // ignored
+    assert r.len() == 0u64
+
+    r.record(10u64, 1000u64, false)
+    r.record(20u64, 1005u64, true)
+    r.record(30u64, 1010u64, false)
+    assert r.len() == 3u64
+
+    let top = r.top_recent(10u64)
+    assert top.len() == 3u64
+    assert top[0].frn == 30u64 && top[0].timestamp_unix == 1010u64 && !top[0].is_dir
+    assert top[1].frn == 20u64 && top[1].is_dir
+    assert top[2].frn == 10u64
+
+    // Dedup: re-recording FRN 10 moves it to newest with updated timestamp.
+    r.record(10u64, 2000u64, false)
+    assert r.len() == 3u64
+    let top2 = r.top_recent(3u64)
+    assert top2[0].frn == 10u64 && top2[0].timestamp_unix == 2000u64
+    assert top2[1].frn == 30u64
+    assert top2[2].frn == 20u64
+
+    // Wrap-around past MAX_RECENT (200).
+    let i: u64 = 0u64
+    while i < 210u64 {
+        r.record(1000u64 + i, 3000u64 + i, false)
+        i += 1u64
+    }
+    assert r.len() == MAX_RECENT
+    let top3 = r.top_recent(5u64)
+    assert top3[0].frn == 1209u64
+    assert top3[4].frn == 1205u64
+    let all = r.top_recent(250u64)
+    assert all.len() == MAX_RECENT
+    assert all[MAX_RECENT - 1u64].frn == 1010u64
+}
+
+test "is_recent_noise filters flags, low/junk tiers, and temp suffixes" {
+    assert is_recent_noise("", 0u16)
+    assert is_recent_noise("notes.txt", FLAG_INTERNAL)
+    assert is_recent_noise("notes.txt", FLAG_OTHER_USER)
+    assert is_recent_noise("notes.txt", FLAG_DELETED)
+    assert is_recent_noise("notes.txt", FLAG_UNRESOLVED)
+    assert is_recent_noise("notes.txt", with_tier_flag(0u16, TIER_LOW))
+    assert is_recent_noise("notes.txt", with_tier_flag(0u16, TIER_JUNK))
+
+    assert is_recent_noise("file.tmp", 0u16)
+    assert is_recent_noise("file.TMP", 0u16)
+    assert is_recent_noise("app.lock", 0u16)
+    assert is_recent_noise("debug.log", 0u16)
+    assert is_recent_noise("trace.etl", 0u16)
+    assert is_recent_noise("movie.crdownload", 0u16)
+    assert is_recent_noise("archive.part", 0u16)
+
+    assert !is_recent_noise("Resume.pdf", with_tier_flag(0u16, TIER_HOT_APP))
+    assert !is_recent_noise("chrome.exe", with_tier_flag(0u16, TIER_PROG))
+    assert !is_recent_noise("notes.txt", 0u16)
+    assert !is_recent_noise("part1.txt", 0u16)
+}
+
+test "RecentRing encode/decode round-trip stays under 16 KB and rejects corrupt data" {
+    let r = RecentRing.new()
+    let i: u64 = 0u64
+    while i < MAX_RECENT {
+        r.record(500u64 + i, 1700000000u64 + i, (i % 7u64) == 0u64)
+        i += 1u64
+    }
+    let raw = r.encode()
+    assert raw.len() < 16384u64
+
+    let dec = RecentRing.decode(raw.view_of())
+    assert dec.len() == MAX_RECENT
+    let orig_top = r.top_recent(5u64)
+    let dec_top = dec.top_recent(5u64)
+    let j: u64 = 0u64
+    while j < 5u64 {
+        assert dec_top[j].frn == orig_top[j].frn
+        assert dec_top[j].timestamp_unix == orig_top[j].timestamp_unix
+        assert dec_top[j].is_dir == orig_top[j].is_dir
+        j += 1u64
+    }
+
+    // Corrupt magic / truncated buffer returns empty ring safely.
+    raw[0] = 'X'
+    assert RecentRing.decode(raw.view_of()).is_empty()
+    let short: [u8; 4] = [0u8; 4]
+    assert RecentRing.decode(short).is_empty()
+}

@@ -1,20 +1,29 @@
 <p align="center">
-  <img src="assets/hero.svg" alt="Blood Spotlight v0.1.0" width="100%"/>
+  <img src="assets/hero.svg" alt="Blood Spotlight v0.2.0" width="100%"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-D94E28?style=flat-square&labelColor=1F1E1C" alt="Release v0.1.0"/></a>
+  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-D94E28?style=flat-square&labelColor=1F1E1C" alt="Release v0.2.0"/></a>
   <a href="https://github.com/VesperAkshay/blood-spot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VesperAkshay/blood-spot/ci.yml?branch=main&style=flat-square&labelColor=1F1E1C&color=6A9985&label=windows%20ci" alt="Windows CI"/></a>
   <img src="https://img.shields.io/badge/blood-0.0.28%20pinned-E0784F?style=flat-square&labelColor=1F1E1C" alt="Blood 0.0.28 pinned"/>
-  <img src="https://img.shields.io/badge/tests-42%2F42%20passed-6A9985?style=flat-square&labelColor=1F1E1C" alt="42/42 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-58%2F58%20passed-6A9985?style=flat-square&labelColor=1F1E1C" alt="58/58 tests passed"/>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-A39C90?style=flat-square&labelColor=1F1E1C" alt="Windows 10/11 x64"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E9E5DD?style=flat-square&labelColor=1F1E1C" alt="MIT License"/></a>
 </p>
 
 <p align="center">
   <strong>Native Windows 10/11 floating file search bar written from scratch in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br/>
-  No Everything SDK · No WSL runtime · No Electron · No WebView · Split-privilege by design.
+  Zero external dependencies · No Everything SDK · No WSL · No Electron · No WebView · Split-privilege by design.
 </p>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Blood Spotlight v0.2.0 10-second demo: hotkey, RECENT, incremental explorer, chrme typo fix, windows explorer multi-term AND, open" width="820"/>
+</p>
+
+> **Before You Install**
+> - **Why `indexer.exe` needs Administrator:** Reading the raw NTFS MFT and live USN Change Journal (`GENERIC_READ` only) requires elevation — it never modifies or deletes files, and the search UI (`spotlight.exe`) **never runs elevated**.
+> - **Unsigned binaries & SmartScreen:** Releases are currently unsigned, so Windows SmartScreen may warn on first run. Verify your download against `SHA256SUMS.txt` attached to each GitHub Release.
+> - **Local NTFS only:** Indexes local NTFS drives (`C:` by default). No ReFS, FAT/exFAT, or network shares.
 
 ---
 
@@ -23,8 +32,8 @@
 - **Own NTFS engine:** Direct read-only `FSCTL_ENUM_USN_DATA` initial scan + live `FSCTL_READ_USN_JOURNAL` updates (`0.00%` idle CPU, zero dropped events in a 50,000-file create/delete stress test).
 - **Instant warm startup:** Verified on-disk cache (`BSIDX001`) loads **1.75M entries in `55 ms`** (`144 ms` wall-clock to `READY`) with USN delta replay — **57× faster** than cold scan.
 - **Sub-10 ms SIMD search:** Case-insensitive 32-byte SIMD scan (`std.simd.u8x32`) directly over one contiguous UTF-8 buffer — **zero lowercase copy**, **`44.2 B/entry`**.
-- **Real Windows icons, off the UI thread:** Native Win32 `SHGetFileInfoW` → 32×32 `BGRA8` D3D12 textures with a capped **60-slot LRU cache** (`240 KB` max).
-- **Built-in `pkg/ui` text editing:** Full `Space`, `Backspace`, `Ctrl+A`, `Ctrl+V`, `Ctrl+Backspace`, caret navigation, and IME preedit/commit support.
+- **Native Win32 GDI UI (zero external deps):** `0.61 MB` binary, **`1.24 MB` hidden idle `PrivateWS`**, **`0` GPU DLLs**, and **`24` loaded modules** — `pkg/ui` and D3D12 are completely removed.
+- **Real Windows icons, off the UI thread:** Native Win32 `SHGetFileInfoW` icons cached cleanly with full text editing (`Space`, `Backspace`, `Ctrl+A`, `Ctrl+V`, `Ctrl+Backspace`, caret navigation, and IME support).
 - **`ferric.tech` design language:** Sharp `0px` foundry geometry, `IRN` (Iron dark, default) and `PPR` (Paper light) themes, dynamic window height, single-line middle-ellipsized paths, and `Alt+1..9` direct launch.
 - **Split-privilege security:** Elevated indexer accepts **only** `Status` and `Search` over a user-SID-only named pipe; opening and revealing files always run in the **non-elevated UI** via `ShellExecuteW` / `SHOpenFolderAndSelectItems`.
 
@@ -47,19 +56,22 @@
 All numbers measured live on **Windows 11 (`10.0.26300`)**, local NTFS `C:\` with **`1,750,470` entries** (`1,327,507` files, `422,963` directories).
 
 <p align="center">
-  <img src="assets/benchmarks.svg" alt="Blood Spotlight v0.1.0 measured benchmarks" width="100%"/>
+  <img src="assets/benchmarks.svg" alt="Blood Spotlight v0.2.0 measured benchmarks" width="100%"/>
 </p>
 
 ### Memory Footprint (`PrivateWS` — matches Task Manager)
 
-| Process / State | `PrivateWS` | `WS` | `PrivateCommit` | Idle CPU |
-| --- | ---: | ---: | ---: | ---: |
-| `indexer.exe` (1.75M entries, live USN) | **`75.3 MB`** | `80.6 MB` | `93.2 MB` | **`0.00%`** |
-| `spotlight.exe` (hidden, idle) | **`83.4 MB`** | `112.1 MB` | `116.2 MB` | **`0.00%`** |
-| **Combined idle (hidden)** | **`158.7 MB`** | `192.7 MB` | `209.4 MB` | **`0.00%`** |
-| `spotlight.exe` (visible, 9 rows + icons, `IRN`) | `92.0 MB` | `130.2–133.5 MB` | `129.0 MB` | — |
-| `spotlight.exe` (visible, 9 rows + icons, `PPR`) | `91.4 MB` | `129.3 MB` | `128.2 MB` | — |
-| *Baseline: Everything + Flow Launcher* | *`369.0 MB`* | — | — | — |
+Current verified `v0.2.0` footprint with the native Win32 GDI UI (**zero GPU DLLs**, **`24` loaded modules**, **`0.64 MB`** `spotlight.exe`) and `index_junk=false` (`1,362,441` searchable entries, `51.4 MB` `CACHE_VERSION=2`):
+
+| Process / State | `PrivateWS` | Idle CPU | Notes |
+| --- | ---: | ---: | --- |
+| `indexer.exe` (`index_junk=false`, `1.36M` entries) | **`52.8 MB`** | **`0.00%`** | `51.4 MB` index (`WS=58.1 MB`), live USN |
+| `spotlight.exe` (hidden, idle) | **`1.25–1.95 MB`** | **`0.00%`** | Native Win32 GDI (`0` GPU DLLs, `24` modules) |
+| **Combined idle (hidden, `v0.2.0`)** | **`54.7 MB`** | **`0.00%`** | **6.7× lighter than baseline (-85.2%)** |
+| `spotlight.exe` (visible, 9 rows + real icons, `IRN`) | `5.9 MB` | — | Native Win32 GDI |
+| `spotlight.exe` (visible, 9 rows + real icons, `PPR`) | `5.2 MB` | — | Native Win32 GDI |
+| *Previous `v0.1.0` (`pkg/ui` D3D12 + `TIER_JUNK`)* | *`168.7 MB`* | — | — |
+| *Baseline: Everything + Flow Launcher* | *`369.0 MB`* | — | — |
 
 Index breakdown inside `indexer.exe` (48-bit MFT binary search, no `FrnMap` hash table):
 - `names` buffer: `40.2 MB` (`24.2 B/entry`, single UTF-8 buffer, no lowercase copy)
@@ -67,7 +79,7 @@ Index breakdown inside `indexer.exe` (48-bit MFT binary search, no `FrnMap` hash
 - `frns` array: `13.2 MB` (`8.0 B/entry`)
 - **Total index:** **`74.3 MB`** (`44.2 B/entry`, `58.4 B/file`)
 
-### Startup Time (Cold vs Warm Cache)
+### Startup Time (Cold vs Warm Cache — `v0.1.0` benchmark)
 
 | Phase | Cold (no cache) | Warm (verified cache) |
 | --- | ---: | ---: |
@@ -77,6 +89,20 @@ Index breakdown inside `indexer.exe` (48-bit MFT binary search, no `FrnMap` hash
 | Cache save (`78.0 MB`, atomic replace) | `56–72 ms` | — |
 | **Wall-clock to `READY`** | `8,216 ms` (`5,741 ms` warm MFT) | **`144 ms`** (**57× faster**) |
 | Peak RAM during load (`PeakWS`) | `94.0 MB` | **`80.3 MB`** (streaming 1 MiB chunks) |
+
+### `v0.2.0` Query Benchmarks (Incremental, Multi-Term, Filters, Typo Tolerance)
+
+Measured live against `indexer.exe` (`PID 1496`, `1,362,441` entries, `index_junk=false`, `51.4 MB` `CACHE_VERSION=2`):
+
+| Query | Matches | `server_search` | Top Result |
+| --- | ---: | ---: | --- |
+| `e` → `ex` → `exp` | `819k` → `77k` → `7.5k` | `34.3 ms` → `9.8 ms` → `7.2 ms` | `expand.exe` |
+| `expl` → `explo` → `explorer` | `459` → `264` → `206` | `1.09 ms` → **`0.19 ms`** → **`0.41 ms`** | `C:\Windows\explorer.exe` |
+| `windows explorer` (multi-term AND) | `36` | **`8.22 ms`** | `3 - Windows Explorer.lnk` |
+| `chrome !dll !browser` (negation) | `828` | **`4.47 ms`** | `chrome.exe` |
+| `ext:pdf resume` (filter + AND) | `67` | **`5.06 ms`** | `Resume.pdf` |
+| `folder:downloads` (kind filter) | `21` | **`4.15 ms`** | `.grok\downloads` |
+| `chrme` (typo fallback) | `5` | `34.39 ms` | `chrome.exe` |
 
 ### Search Latency (Before vs After $O(T^2)$ Tail Fix)
 
@@ -119,6 +145,14 @@ Index breakdown inside `indexer.exe` (48-bit MFT binary search, no `FrnMap` hash
 
 ## Install & Auto-Start (Windows Admin)
 
+### One-Click Installer (Recommended for `v0.2.0+`)
+
+Download `BloodSpotlight-Setup-<tag>-win-x64.exe` from [GitHub Releases](https://github.com/VesperAkshay/blood-spot/releases). The Inno Setup wizard explains permissions upfront, lets you choose your default theme (`Iron` or `Paper`) and logon auto-start, locks down explicit-only ACLs (`SYSTEM` & `Administrators`: Full; `Users`: RX) on `C:\Program Files\BloodSpotlight` and `C:\ProgramData\BloodSpotlight`, and registers both per-user `Priority=4` scheduled tasks.
+
+*`winget` manifest templates are included in [`packaging/winget/`](packaging/winget/) for submission after publishing `v0.2.0`.*
+
+### Portable Zip / PowerShell Installer
+
 Installs to `C:\Program Files\BloodSpotlight\` (explicit ACL: `Users` Read & Execute only; `Admins/SYSTEM` Full), locks down `C:\ProgramData\BloodSpotlight`, and registers two `Priority=4` logon tasks strictly for your specified account:
 - `BloodSpotlight-Indexer` (`RunLevel=Highest`, `Delay=0s`)
 - `BloodSpotlight-UI` (`RunLevel=Limited`, `Delay=1s`, `--start-hidden`)
@@ -129,13 +163,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$
 
 ### Uninstall (Windows Admin)
 
+Uninstall via **Settings → Apps → Blood Spotlight**, or run:
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\BloodSpotlight\uninstall.ps1"
 ```
 
 Pass `-RemoveConfig` to also remove `%APPDATA%\BloodSpotlight\config.txt`.
 
-> **Note:** `v0.1.0` release binaries are currently unsigned. Windows SmartScreen may prompt on first run; verify downloads against `SHA256SUMS.txt` attached to each release.
+> **Note:** Release binaries are currently unsigned (`v0.1.0` portable zip: `1.34 MB`). Windows SmartScreen may prompt on first run; verify downloads against `SHA256SUMS.txt` attached to each release.
 
 ---
 
@@ -212,8 +248,9 @@ blood-spot/
 ├── ipc/            Pure Blood: strict bounded binary IPC protocol (Status + Search allowlist)
 ├── win32/          Single allow_ffi package: NTFS ioctls, SID/DACL named pipe, ShellExecuteW, icons, streaming cache I/O
 ├── indexer/        Elevated daemon serving pipe immediately + loading/scanning/watching NTFS
-├── spotlight/      Non-elevated floating pkg/ui bar, ferric.tech IRN/PPR theme, 60-slot LRU icon cache, built-ins
+├── spotlight/      Non-elevated native Win32 GDI floating bar (0 GPU DLLs), ferric.tech IRN/PPR theme, icons, built-ins
 ├── pipe_cli/       Diagnostic CLI (status, search, test-security)
+├── packaging/      Inno Setup 6 installer script (installer.iss) and winget manifest templates
 ├── assets/         Animated ferric.tech SVGs and v0.1.0 screenshots
 ├── .github/        Windows CI (ci.yml) and tagged Release (release.yml) workflows
 ├── install.ps1     Elevated installer (explicit ACLs + Priority=4 per-user logon tasks)

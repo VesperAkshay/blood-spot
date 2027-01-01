@@ -1,0 +1,106 @@
+namespace spotlight
+
+test "LaunchHistory recency decay, capped count scaling, and query affinity" {
+    let h = LaunchHistory.new()
+    let now: u64 = 100u64 * SEC_PER_DAY
+
+    // Unknown path returns 0.
+    assert h.history_boost("C:\\Apps\\none.exe", "none", now) == 0
+
+    // <= 1 day: base 280; count=1 -> 1.0x = 280.
+    h.record(r"C:\Apps\day.exe", "Day", now - 3600u64)
+    assert h.history_boost(r"C:\Apps\day.exe", "other", now) == 280
+    // Exact case-insensitive query affinity adds +450.
+    assert h.history_boost(r"c:\apps\day.exe", "  day ", now) == 280 + 450
+
+    // Empty query does not trigger affinity bonus.
+    assert h.history_boost(r"C:\Apps\day.exe", "", now) == 280
+
+    // <= 7 days: base 180.
+    h.record(r"C:\Apps\week.exe", "wk", now - 3u64 * SEC_PER_DAY)
+    assert h.history_boost(r"C:\Apps\week.exe", "other", now) == 180
+
+    // <= 30 days: base 90.
+    h.record(r"C:\Apps\month.exe", "mo", now - 15u64 * SEC_PER_DAY)
+    assert h.history_boost(r"C:\Apps\month.exe", "other", now) == 90
+
+    // > 30 days: base 30.
+    h.record(r"C:\Apps\old.exe", "old", now - 60u64 * SEC_PER_DAY)
+    assert h.history_boost(r"C:\Apps\old.exe", "other", now) == 30
+
+    // Count scaling is capped (count=20 equals count=11 at 2.0x base = 560).
+    let i: u64 = 0u64
+    while i < 10u64 {
+        h.record(r"C:\Apps\day.exe", "", now - 60u64)
+        i += 1u64
+    }
+    assert h.entries[0].count == 11u32
+    // Launching with empty query preserved previous affinity "Day"!
+    assert h.history_boost(r"C:\Apps\day.exe", "day", now) == 560 + 450
+    let j: u64 = 0u64
+    while j < 15u64 {
+        h.record(r"C:\Apps\day.exe", "", now - 10u64)
+        j += 1u64
+    }
+    assert h.entries[0].count == 26u32
+    assert h.history_boost(r"C:\Apps\day.exe", "other", now) == 560
+}
+
+test "LaunchHistory strictly caps at MAX_HISTORY (500) with LRU eviction" {
+    let h = LaunchHistory.new()
+    let base_ts: u64 = 1_700_000_000u64
+    let i: u64 = 0u64
+    while i < MAX_HISTORY {
+        h.record("C:\\Files\\f_$i.txt", "q$i", base_ts + i)
+        i += 1u64
+    }
+    assert h.len() == MAX_HISTORY
+
+    // Re-open f_0 so f_1 becomes the oldest entry.
+    h.record("C:\\Files\\f_0.txt", "f0", base_ts + MAX_HISTORY + 10u64)
+    assert h.len() == MAX_HISTORY
+
+    // Adding entry 501 evicts f_1 and preserves f_0.
+    h.record("C:\\Files\\new.txt", "new", base_ts + MAX_HISTORY + 20u64)
+    assert h.len() == MAX_HISTORY
+    assert h.history_boost("C:\\Files\\f_1.txt", "q1", base_ts + MAX_HISTORY + 20u64) == 0
+    assert h.history_boost("C:\\Files\\f_0.txt", "f0", base_ts + MAX_HISTORY + 20u64) > 0
+    assert h.history_boost("C:\\Files\\new.txt", "new", base_ts + MAX_HISTORY + 20u64) > 0
+}
+
+test "LaunchHistory TSV sanitization, round-trip, and malformed line resilience" {
+    let h = LaunchHistory.new()
+    h.record("C:\\Bad\tPath\r\nHere.exe", "my\tquery\nline", 1_700_000_123u64)
+    h.record(r"C:\Clean\app.exe", "", 1_700_000_456u64)
+    h.record(r"C:\Clean\app.exe", "app", 1_700_000_789u64)
+
+    let tsv = h.to_tsv()
+    assert tsv.contains("1\t1700000123\tmy query line\tC:\\Bad Path  Here.exe\n")
+    assert tsv.contains("2\t1700000789\tapp\tC:\\Clean\\app.exe\n")
+
+    let rt = LaunchHistory.from_tsv(tsv)
+    assert rt.len() == 2u64
+    assert rt.history_boost(r"C:\Clean\app.exe", "app", 1_700_000_789u64) > 700
+    assert rt.history_boost("C:\\Bad Path  Here.exe", "my query line", 1_700_000_123u64) == BOOST_DAY + BOOST_QUERY_AFFINITY
+
+    // Empty / malformed input never panics and skips corrupt rows cleanly.
+    assert LaunchHistory.from_tsv("").len() == 0u64
+    let dirty = "\nnot_a_tsv_row\n0\t123\tq\tC:\\zero.exe\nabc\t123\tq\tC:\\badcnt.exe\n2\tnotts\tq\tC:\\badts.exe\n2\t123\tq\t\n2\t123\tq\tC:\\extra\ttab.exe\n3\t1700000999\t\tC:\\Valid\\doc.pdf\r\n"
+    let parsed = LaunchHistory.from_tsv(dirty)
+    assert parsed.len() == 1u64
+    assert parsed.entries[0].count == 3u32
+    assert parsed.entries[0].last_opened_unix == 1_700_000_999u64
+    assert parsed.entries[0].last_query == ""
+    assert parsed.entries[0].path == r"C:\Valid\doc.pdf"
+}
+
+test "read_learn_history_from_config defaults to true" {
+    assert read_learn_history_from_config("")
+    assert read_learn_history_from_config("theme=iron\n")
+    assert !read_learn_history_from_config("learn_history=false\n")
+    assert !read_learn_history_from_config("learn_history=0\n")
+    assert !read_learn_history_from_config("learn_history=NO\n")
+    assert read_learn_history_from_config("learn_history=false\nlearn_history=true\n")
+    assert read_learn_history_from_config("learn_history=1\n")
+    assert read_learn_history_from_config("learn_history=yes\n")
+}

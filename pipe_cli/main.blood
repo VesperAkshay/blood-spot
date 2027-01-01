@@ -125,6 +125,43 @@ fn do_search(query: str, limit: u8, show_items: bool) -> (bool, u64) needs { std
     }
 }
 
+fn do_recent(limit: u8) -> bool needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
+    let t0 = std.perf.now_ns()
+    let .Some(pc) = connect_checked() else { return false }
+    let req = try { ipc.encode_request(.Recent { limit })? } catch { _ => { pc.close(); return false } }
+    let resp_payload = try { pc.exchange(req.view_of(), ipc.MAX_RESP_BYTES)? } catch {
+        win32.PipeError.IoFailed { code } => {
+            write_line("FAIL: recent exchange IO failed (Win32 error $code)")
+            pc.close()
+            return false
+        }
+        _ => { pc.close(); return false }
+    }
+    pc.close()
+    let rtt = std.perf.now_ns() - t0
+    match (try { ipc.decode_response_payload(resp_payload.view_of())? } catch { _ => ipc.Response.Error { code: 255u8, message: "decode error" } }) {
+        .Recent { result } => {
+            write_line("RECENT: returned=${result.items.len()} rtt=${fmt_ms_us(rtt)}")
+            let i: u64 = 0u64
+            while i < result.items.len() {
+                let it = result.items[i]
+                let k = if it.is_dir { "D" } else { "F" }
+                write_line("  [${i + 1u64}] ($k ts=${it.timestamp_unix}) ${it.path}")
+                i += 1u64
+            }
+            true
+        }
+        .Error { code, message } => {
+            write_line("RECENT ERROR ($code): $message")
+            false
+        }
+        _ => {
+            write_line("RECENT UNEXPECTED RESPONSE")
+            false
+        }
+    }
+}
+
 fn send_raw_expect_error(label: str, raw: [u8], expect_drop: bool) -> bool needs { std.sys.Stdio, win32.Kernel32, win32.PipeWin32 } {
     let .Some(pc) = connect_checked() else { return false }
     let resp_ok = try {
@@ -254,10 +291,19 @@ pub fn main() -> u8 {
             let (ok, _) = do_search(args[1], lim, true)
             return if ok { 0u8 } else { 1u8 }
         }
+        if cmd == "recent" {
+            let lim: u8 = if args.len() >= 2u64 {
+                let parsed = try { std.num.parse_u64(args[1])? } catch { _ => 9u64 }
+                if parsed == 0u64 || parsed > ipc.MAX_RESULTS.to_u64() { ipc.MAX_RESULTS } else { parsed.to_u8() }
+            } else {
+                9u8
+            }
+            return if do_recent(lim) { 0u8 } else { 1u8 }
+        }
         if cmd == "test-security" {
             return run_security_tests()
         }
-        write_line("Usage: pipe_cli.exe [status | search <query> [limit] | test-security]")
+        write_line("Usage: pipe_cli.exe [status | search <query> [limit] | recent [limit] | test-security]")
         2u8
     }
 }

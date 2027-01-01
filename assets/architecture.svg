@@ -50,8 +50,8 @@
   <text class="ox" x="472" y="78" font-size="9.5" text-anchor="end" letter-spacing="1">ADMIN</text>
   <text class="lead" x="266" y="100" font-size="10.5">Contiguous UTF-8 names buf</text>
   <text class="lead" x="266" y="116" font-size="10.5">48-bit MFT bsearch · SIMD</text>
-  <text class="lead" x="266" y="132" font-size="10.5">show_other_users = false</text>
-  <text class="ink" x="266" y="149" font-size="10">75.3 MB PrivateWS · 0.00% CPU</text>
+  <text class="lead" x="266" y="132" font-size="10.5">index_junk=false · RecentRing</text>
+  <text class="ink" x="266" y="149" font-size="10">52.8 MB PrivateWS · 0.00% CPU</text>
 
   <!-- Pipe Boundary -->
   <path class="wire" d="M486 107 H594"/>
@@ -60,7 +60,7 @@
   <rect class="badge" x="498" y="64" width="84" height="32"/>
   <text class="ink" x="540" y="78" font-size="9" text-anchor="middle" letter-spacing="0.6">NAMED PIPE</text>
   <text class="pa" x="540" y="90" font-size="8.5" text-anchor="middle">SID DACL</text>
-  <text class="lead" x="540" y="124" font-size="8.5" text-anchor="middle">Status | Search</text>
+  <text class="lead" x="540" y="124" font-size="8.5" text-anchor="middle">Status|Search|Recent</text>
   <text class="ox" x="540" y="136" font-size="8" text-anchor="middle">NO EXEC / WRITE</text>
 
   <!-- Node 3: UI -->
@@ -69,10 +69,10 @@
   <rect class="dot-pa" x="612" y="70" width="7" height="7"/>
   <text class="ink" x="626" y="78" font-size="13" font-weight="700">spotlight.exe</text>
   <text class="pa" x="878" y="78" font-size="9.5" text-anchor="end" letter-spacing="1">NORMAL USER</text>
-  <text class="lead" x="612" y="100" font-size="10.5">pkg/ui floating panel · D3D12</text>
-  <text class="lead" x="612" y="116" font-size="10.5">Off-thread Win32 icons (60 LRU)</text>
-  <text class="lead" x="612" y="132" font-size="10.5">ShellExecuteW open / reveal</text>
-  <text class="ink" x="612" y="149" font-size="10">83.4 MB hidden · 92.0 MB w/ rows</text>
+  <text class="lead" x="612" y="100" font-size="10.5">Native Win32 GDI · 0 GPU DLLs</text>
+  <text class="lead" x="612" y="116" font-size="10.5">Off-thread HICON (60-slot LRU)</text>
+  <text class="lead" x="612" y="132" font-size="10.5">Frecency history + ShellExecuteW</text>
+  <text class="ink" x="612" y="149" font-size="10">1.9 MB hidden · 5.9 MB w/ rows</text>
 
   <!-- Vertical wire Indexer <-> Cache -->
   <path class="wire" d="M369 160 V192"/>
@@ -83,7 +83,7 @@
   <rect fill="#A39C90" x="252" y="194" width="3" height="48"/>
   <text class="ink" x="268" y="214" font-size="11.5" font-weight="700">C:\ProgramData\BloodSpotlight\index.bin</text>
   <text class="pa" x="626" y="214" font-size="9.5" text-anchor="end">55 ms LOAD</text>
-  <text class="lead" x="268" y="231" font-size="9.5">BSIDX001 · Volume Serial · Journal ID · 64-bit Checksum · Admins/SYSTEM Write Only</text>
+  <text class="lead" x="268" y="231" font-size="9.5">BSIDX001 v2 · 51.4 MB · recent.bin · 64-bit Checksum · Admins/SYSTEM Write Only</text>
 
   <!-- Small legend badge -->
   <rect class="badge" x="664" y="194" width="228" height="48"/>

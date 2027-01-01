@@ -1,4 +1,4 @@
-/// Finalized Blood Spotlight x ferric.tech color palette & theme tokens.
+/// Finalized Blood Spotlight x ferric.tech color palette & theme tokens (pure Win32 COLORREF).
 /// All hex/RGB values match https://ferric.tech/assets/css/site.a7779847.css verbatim.
 namespace spotlight
 
@@ -12,18 +12,18 @@ pub enum ThemeKind {
 pub struct ThemeTokens {
     pub kind: ThemeKind
     pub is_dark: bool
-    pub ground: ui.Color
-    pub surface: ui.Color
-    pub hover: ui.Color
-    pub ink: ui.Color
-    pub lead: ui.Color
-    pub oxide: ui.Color
-    pub oxide_text: ui.Color
-    pub patina: ui.Color
-    pub hairline: ui.Color
-    pub hairline_soft: ui.Color
-    pub badge_bg: ui.Color
-    pub chip_fg: ui.Color
+    pub ground: u32
+    pub surface: u32
+    pub hover: u32
+    pub ink: u32
+    pub lead: u32
+    pub oxide: u32
+    pub oxide_text: u32
+    pub patina: u32
+    pub hairline: u32
+    pub hairline_soft: u32
+    pub badge_bg: u32
+    pub chip_fg: u32
 }
 
 pub fn ThemeTokens.for_kind(kind: ThemeKind) -> ThemeTokens {
@@ -31,34 +31,34 @@ pub fn ThemeTokens.for_kind(kind: ThemeKind) -> ThemeTokens {
         .Iron => ThemeTokens {
             kind: .Iron
             is_dark: true
-            ground: ui.Color.srgb(22u8, 21u8, 20u8, 1.0)             // #161514
-            surface: ui.Color.srgb(31u8, 30u8, 28u8, 1.0)            // #1F1E1C
-            hover: ui.Color.srgb(36u8, 34u8, 32u8, 1.0)              // #242220
-            ink: ui.Color.srgb(233u8, 229u8, 221u8, 1.0)             // #E9E5DD
-            lead: ui.Color.srgb(163u8, 156u8, 144u8, 1.0)            // #A39C90
-            oxide: ui.Color.srgb(217u8, 78u8, 40u8, 1.0)             // #D94E28
-            oxide_text: ui.Color.srgb(224u8, 120u8, 79u8, 1.0)       // #E0784F
-            patina: ui.Color.srgb(106u8, 153u8, 133u8, 1.0)          // #6A9985
-            hairline: ui.Color.srgb(233u8, 229u8, 221u8, 0.18)       // rgba(233,229,221,0.18)
-            hairline_soft: ui.Color.srgb(233u8, 229u8, 221u8, 0.09)  // rgba(233,229,221,0.09)
-            badge_bg: ui.Color.srgb(15u8, 14u8, 13u8, 1.0)           // #0F0E0D
-            chip_fg: ui.Color.srgb(251u8, 247u8, 240u8, 1.0)         // #FBF7F0
+            ground: win32.rgb(22u8, 21u8, 20u8)                              // #161514
+            surface: win32.rgb(31u8, 30u8, 28u8)                             // #1F1E1C
+            hover: win32.rgb(36u8, 34u8, 32u8)                               // #242220
+            ink: win32.rgb(233u8, 229u8, 221u8)                              // #E9E5DD
+            lead: win32.rgb(163u8, 156u8, 144u8)                             // #A39C90
+            oxide: win32.rgb(217u8, 78u8, 40u8)                              // #D94E28
+            oxide_text: win32.rgb(224u8, 120u8, 79u8)                        // #E0784F
+            patina: win32.rgb(106u8, 153u8, 133u8)                           // #6A9985
+            hairline: win32.blend_rgb(22u8, 21u8, 20u8, 233u8, 229u8, 221u8, 0.18)
+            hairline_soft: win32.blend_rgb(22u8, 21u8, 20u8, 233u8, 229u8, 221u8, 0.09)
+            badge_bg: win32.rgb(15u8, 14u8, 13u8)                            // #0F0E0D
+            chip_fg: win32.rgb(251u8, 247u8, 240u8)                          // #FBF7F0
         }
         .Paper => ThemeTokens {
             kind: .Paper
             is_dark: false
-            ground: ui.Color.srgb(232u8, 228u8, 220u8, 1.0)          // #E8E4DC
-            surface: ui.Color.srgb(221u8, 216u8, 206u8, 1.0)         // #DDD8CE
-            hover: ui.Color.srgb(214u8, 208u8, 196u8, 1.0)           // #D6D0C4
-            ink: ui.Color.srgb(20u8, 20u8, 19u8, 1.0)                // #141413
-            lead: ui.Color.srgb(79u8, 76u8, 70u8, 1.0)               // #4F4C46
-            oxide: ui.Color.srgb(168u8, 46u8, 21u8, 1.0)             // #A82E15
-            oxide_text: ui.Color.srgb(168u8, 46u8, 21u8, 1.0)        // #A82E15
-            patina: ui.Color.srgb(43u8, 84u8, 67u8, 1.0)             // #2B5443
-            hairline: ui.Color.srgb(20u8, 20u8, 19u8, 0.22)          // rgba(20,20,19,0.22)
-            hairline_soft: ui.Color.srgb(20u8, 20u8, 19u8, 0.12)     // rgba(20,20,19,0.12)
-            badge_bg: ui.Color.srgb(232u8, 228u8, 220u8, 1.0)        // #E8E4DC
-            chip_fg: ui.Color.srgb(251u8, 247u8, 240u8, 1.0)         // #FBF7F0
+            ground: win32.rgb(232u8, 228u8, 220u8)                           // #E8E4DC
+            surface: win32.rgb(221u8, 216u8, 206u8)                          // #DDD8CE
+            hover: win32.rgb(214u8, 208u8, 196u8)                            // #D6D0C4
+            ink: win32.rgb(20u8, 20u8, 19u8)                                 // #141413
+            lead: win32.rgb(79u8, 76u8, 70u8)                                // #4F4C46
+            oxide: win32.rgb(168u8, 46u8, 21u8)                              // #A82E15
+            oxide_text: win32.rgb(168u8, 46u8, 21u8)                         // #A82E15
+            patina: win32.rgb(43u8, 84u8, 67u8)                              // #2B5443
+            hairline: win32.blend_rgb(232u8, 228u8, 220u8, 20u8, 20u8, 19u8, 0.22)
+            hairline_soft: win32.blend_rgb(232u8, 228u8, 220u8, 20u8, 20u8, 19u8, 0.12)
+            badge_bg: win32.rgb(232u8, 228u8, 220u8)                         // #E8E4DC
+            chip_fg: win32.rgb(251u8, 247u8, 240u8)                          // #FBF7F0
         }
     }
 }
@@ -99,13 +99,32 @@ pub fn read_theme_from_config(text: str) -> Option<ThemeKind> {
 pub const TOP_ACCENT_H: f32 = 2.0
 pub const SEARCH_ROW_H: f32 = 58.0
 pub const OFFLINE_BAR_H: f32 = 34.0
+pub const RECENT_HEADER_H: f32 = 24.0
 pub const ROW_H: f32 = 52.0
 pub const FOOTER_H: f32 = 34.0
 pub const VISIBLE_ROWS_CAP: u64 = 9u64
 pub const MAX_PARENT_CHARS: u64 = 74u64
 
+/// Formats a relative age label for recent-file rows (`just now`, `2m ago`, `3h ago`, `yesterday`, `4d ago`).
+pub fn format_relative_age(ts_unix: u64, now_unix: u64) -> str {
+    if ts_unix == 0u64 || now_unix == 0u64 {
+        return ""
+    }
+    let diff: u64 = if now_unix > ts_unix { now_unix - ts_unix } else { 0u64 }
+    if diff < 60u64 {
+        "just now"
+    } else if diff < 3600u64 {
+        "${diff / 60u64}m ago"
+    } else if diff < 86_400u64 {
+        "${diff / 3600u64}h ago"
+    } else if diff < 172_800u64 {
+        "yesterday"
+    } else {
+        "${diff / 86_400u64}d ago"
+    }
+}
+
 /// Truncates long UTF-8 paths in the middle on a single line, preferring `\` boundaries.
-/// Keeps the drive prefix (`C:\...`) and the trailing directory segments intact so rows never wrap or clip.
 pub fn shorten_path_mid(path: str, max_len: u64) -> str {
     let n = path.len()
     if n <= max_len || max_len < 12u64 {
@@ -113,10 +132,8 @@ pub fn shorten_path_mid(path: str, max_len: u64) -> str {
     }
     let sep = "..."
     let budget = max_len - sep.len()
-    // Keep roughly 35% prefix and 65% suffix, snapping onto UTF-8 char boundaries.
     let head_target = budget * 35u64 / 100u64
     let head = head_target
-    // Prefer snapping head forward or back to a backslash when close.
     let best_head: u64 = 0u64
     let i: u64 = 0u64
     while i <= head_target && i < n {
@@ -137,7 +154,6 @@ pub fn shorten_path_mid(path: str, max_len: u64) -> str {
         return path.clone()
     }
     let tail_start = n - tail_budget
-    // Prefer snapping tail_start forward to a backslash so the suffix begins cleanly at a folder name.
     let snap: u64 = tail_start
     let scan_end = tail_start + tail_budget / 3u64
     if scan_end > n { scan_end = n }
@@ -161,15 +177,28 @@ pub fn shorten_path_mid(path: str, max_len: u64) -> str {
 
 /// Computes the exact logical panel height so the window snugly fits search bar + results + footer.
 pub fn compute_panel_height(row_count: u64, has_query: bool, connected: bool, searching: bool) -> f32 {
-    let h: f32 = TOP_ACCENT_H + SEARCH_ROW_H + FOOTER_H + 2.0 // top border + bottom border
+    compute_panel_height_ex(row_count, has_query, connected, searching, false)
+}
+
+/// Computes panel height including an optional `RECENT` header bar on the empty search bar.
+pub fn compute_panel_height_ex(
+    row_count: u64,
+    has_query: bool,
+    connected: bool,
+    searching: bool,
+    show_recent_header: bool,
+) -> f32 {
+    let h: f32 = TOP_ACCENT_H + SEARCH_ROW_H + FOOTER_H + 2.0
     if !connected {
         h += OFFLINE_BAR_H + 1.0
     }
     let vis_rows: u64 = if row_count > VISIBLE_ROWS_CAP { VISIBLE_ROWS_CAP } else { row_count }
     if vis_rows > 0u64 {
+        if show_recent_header && !has_query {
+            h += RECENT_HEADER_H + 1.0
+        }
         h += vis_rows.to_f32() * ROW_H + 1.0
     } else if has_query && connected {
-        // One compact status row for "Searching..." or "No matches".
         h += 42.0 + 1.0
         let _ = searching
     }

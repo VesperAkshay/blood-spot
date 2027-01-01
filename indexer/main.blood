@@ -21,6 +21,9 @@ priv const USN_BUF_BYTES: u64 = 65536u64
 priv const CACHE_CHUNK_BYTES: u64 = 1_048_576u64
 priv const DEFAULT_CACHE_DIR: str = r"C:\ProgramData\BloodSpotlight"
 priv const DEFAULT_CACHE_PATH: str = r"C:\ProgramData\BloodSpotlight\index.bin"
+priv const DEFAULT_RECENT_PATH: str = r"C:\ProgramData\BloodSpotlight\recent.bin"
+priv const MAX_RECENT_FILE_BYTES: u64 = 16_384u64
+priv const FILETIME_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000u64
 priv const MAX_WINSXS_CACHE: u64 = 256u64
 priv const MAX_WINSXS_PROBES_PER_QUERY: u64 = 8u64
 
@@ -31,7 +34,9 @@ struct Config {
     trace_stage: Option<str>
     user_name: str
     show_other_users: bool
+    index_junk: bool
     cache_path: Option<str>
+    recent_path: Option<str>
     idle_ms: u64
     once: bool
 }
@@ -70,29 +75,41 @@ priv fn WinsxsCache.insert(mut c: WinsxsCache, key_lo: str, val: Option<str>) {
     c.vals.push(val.clone())
 }
 
-/// Reads `show_other_users=true|1|yes` from `%APPDATA%\BloodSpotlight\config.txt` (default `false`).
-fn read_show_other_users_config() -> bool needs { std.sys.Env, std.sys.Fs } {
+/// Reads `show_other_users=true|1|yes` and `index_junk=true|1|yes` from `%APPDATA%\BloodSpotlight\config.txt` (both default `false`).
+fn read_config_flags() -> (bool, bool) needs { std.sys.Env, std.sys.Fs } {
     match std.sys.Env.var("APPDATA") {
         .Some(appdata) => {
             let cfg_path = "$appdata\\BloodSpotlight\\config.txt"
             let txt = try { std.sys.Fs.read_text(cfg_path)? } catch {
-                std.sys.IoError { .. } => return false
-                std.Malformed { .. } => return false
+                std.sys.IoError { .. } => return (false, false)
+                std.Malformed { .. } => return (false, false)
             }
+            let show_other = false
+            let idx_junk = false
             let lines = txt.lines()
             let i: u64 = 0u64
             while i < lines.len() {
                 let line = lines[i].trim()
                 if line.starts_with("show_other_users=") {
                     let v = std.text.ascii_lower_str(line[17u64..line.len()].trim())
-                    return v == "true" || v == "1" || v == "yes"
+                    show_other = v == "true" || v == "1" || v == "yes"
+                } else if line.starts_with("index_junk=") {
+                    let v = std.text.ascii_lower_str(line[11u64..line.len()].trim())
+                    idx_junk = v == "true" || v == "1" || v == "yes"
                 }
                 i += 1u64
             }
-            false
+            (show_other, idx_junk)
         }
-        .None => false
+        .None => (false, false)
     }
+}
+
+/// Converts current UTC Win32 FILETIME (100-ns since 1601-01-01) to Unix seconds.
+fn unix_now_sec() -> u64 needs { win32.Shell32 } {
+    let ft = win32.system_time_100ns()
+    if ft <= FILETIME_UNIX_EPOCH_100NS { return 0u64 }
+    (ft - FILETIME_UNIX_EPOCH_100NS) / 10_000_000u64
 }
 
 fn detect_profile_user() -> str needs { std.sys.Env } {
@@ -158,14 +175,17 @@ fn parse_u64_default(s: str, fallback: u64) -> u64 {
 }
 
 fn parse_args() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let (show_other, idx_junk) = read_config_flags()
     let cfg = Config {
         drive: 'C'
         dev_mode: false
         stop_file: .None
         trace_stage: .None
         user_name: detect_profile_user()
-        show_other_users: read_show_other_users_config()
+        show_other_users: show_other
+        index_junk: idx_junk
         cache_path: .Some(DEFAULT_CACHE_PATH.clone())
+        recent_path: .Some(DEFAULT_RECENT_PATH.clone())
         idle_ms: 0u64
         once: false
     }
@@ -179,8 +199,12 @@ fn parse_args() -> Config needs { std.sys.Env, std.sys.Fs } {
         } else if a == "--show-other-users" {
             cfg.show_other_users = true
             i += 1u64
+        } else if a == "--index-junk" {
+            cfg.index_junk = true
+            i += 1u64
         } else if a == "--no-cache" {
             cfg.cache_path = .None
+            cfg.recent_path = .None
             i += 1u64
         } else if a == "--cache" && i + 1u64 < args.len() {
             cfg.cache_path = .Some(args[i + 1u64].clone())
@@ -286,6 +310,7 @@ fn save_cache_file(
         internal_count: idx.internal_count
         checksum: 0u64
         user_len: user_str.len().to_u32()
+        index_junk: idx.index_junk
     }
     let hdr_buf: [u8; 104] = [0u8; 104]
     index.encode_cache_header(hdr, mut hdr_buf)
@@ -390,6 +415,7 @@ fn load_cache_file(
     root_frn: u64,
     user_name: str,
     live_j: win32.JournalInfo,
+    index_junk: bool,
 ) -> CacheLoadOut needs { win32.Kernel32, win32.PipeWin32 } {
     let t0 = std.perf.now_ns()
     let fh = match win32.WinFile.open_read(cache_path) {
@@ -427,6 +453,7 @@ fn load_cache_file(
             live_j.journal_id,
             live_j.first_usn,
             live_j.next_usn,
+            index_junk,
         )?
         ""
     } catch {
@@ -524,7 +551,39 @@ fn load_cache_file(
     .Hit { idx: move idx, journal_id: hdr.journal_id, saved_usn: hdr.saved_usn, load_ms: ms }
 }
 
-fn scan_snapshot(vh: win32.VolumeHandle, drive: u8, user_profile_name: str, reason: str) -> Snapshot needs { win32.Kernel32 } fails { win32.WinError } {
+/// Loads the persisted `RecentRing` from `recent_path` (returns empty on missing/invalid/oversized file).
+fn load_recent_file(recent_path: str) -> index.RecentRing needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(recent_path)? } catch {
+        std.sys.IoError { .. } => return index.RecentRing.new()
+    }
+    if bytes.len() == 0u64 || bytes.len() > MAX_RECENT_FILE_BYTES {
+        return index.RecentRing.new()
+    }
+    index.RecentRing.decode(bytes.view_of())
+}
+
+/// Atomically persists `RecentRing` (`< 16 KB`) via temp file + `MoveFileExW`.
+fn save_recent_file(recent_path: str, recent: index.RecentRing) -> bool needs { win32.Kernel32, win32.PipeWin32, win32.CacheFsWin32 } {
+    let bytes = recent.encode()
+    if bytes.len() > MAX_RECENT_FILE_BYTES {
+        return false
+    }
+    match parent_dir_of(recent_path) {
+        .Some(d) => win32.ensure_dir_w(d)
+        .None => win32.ensure_dir_w(DEFAULT_CACHE_DIR)
+    }
+    let tmp_path = "${recent_path}.tmp"
+    let fh = match win32.WinFile.open_write(tmp_path) {
+        .Some(f) => f
+        .None => return false
+    }
+    let ok = fh.write_all(bytes.view_of())
+    fh.close()
+    if !ok { return false }
+    win32.move_file_replace(tmp_path, recent_path)
+}
+
+fn scan_snapshot(vh: win32.VolumeHandle, drive: u8, user_profile_name: str, index_junk: bool, reason: str) -> Snapshot needs { win32.Kernel32 } fails { win32.WinError } {
     // Capture journal cursor BEFORE scanning so changes during scan are replayed.
     let j = vh.query_journal()?
     let saved_id = j.journal_id
@@ -533,6 +592,7 @@ fn scan_snapshot(vh: win32.VolumeHandle, drive: u8, user_profile_name: str, reas
 
     let idx = index.Index.new(drive, root_frn, 262144u64, .BSearch)
     idx.set_current_user(user_profile_name)
+    idx.set_index_junk(index_junk)
     let buf: Vec<u8> = Vec.filled<u8>(SCAN_BUF_BYTES, 0u8)
     let name_utf8: Vec<u8> = Vec.with_capacity<u8>(512u64)
 
@@ -585,12 +645,15 @@ fn scan_snapshot(vh: win32.VolumeHandle, drive: u8, user_profile_name: str, reas
 struct DrainOut {
     next_usn: i64
     events: u64
+    recent_added: u64
     needs_rescan: bool
 }
 
 fn drain_usn(
     vh: win32.VolumeHandle,
     mut idx: index.Index,
+    mut recent: index.RecentRing,
+    now_unix: u64,
     journal_id: u64,
     start_usn: i64,
     max_chunks: u64,
@@ -599,6 +662,7 @@ fn drain_usn(
 ) -> DrainOut needs { win32.Kernel32 } {
     let cur = start_usn
     let events: u64 = 0u64
+    let recent_added: u64 = 0u64
     let chunks: u64 = 0u64
     let needs_rescan = false
     while chunks < max_chunks {
@@ -629,7 +693,22 @@ fn drain_usn(
                         mut name_utf8,
                     )
                     let is_dir = (rec.attrs & win32.FILE_ATTRIBUTE_DIRECTORY) != 0u32
-                    let _ = idx.apply_usn_event(rec.frn, rec.parent_frn, name_utf8.view_of(), rec.reason, is_dir)
+                    let outcome = idx.apply_usn_event(rec.frn, rec.parent_frn, name_utf8.view_of(), rec.reason, is_dir)
+                    if outcome is .Created || outcome is .RenamedOrMoved {
+                        match idx.lookup_frn(rec.frn) {
+                            .Some(ei) => {
+                                let e = idx.entries[ei.to_u64()]
+                                if !e.is_deleted() && !index.is_recent_noise(name_utf8.view_of(), e.flags) {
+                                    let p_lo = std.text.ascii_lower_str(idx.build_path_str(ei))
+                                    if !p_lo.contains(r"\bloodspotlight\") {
+                                        recent.record(rec.frn, now_unix, is_dir)
+                                        recent_added += 1u64
+                                    }
+                                }
+                            }
+                            .None => ()
+                        }
+                    }
                     events += 1u64
                     batch += 1u64
                     off += rec.record_len.to_u64()
@@ -651,7 +730,7 @@ fn drain_usn(
     if events > 0u64 {
         let _ = idx.resolve_pending_parents()
     }
-    DrainOut { next_usn: cur, events, needs_rescan }
+    DrainOut { next_usn: cur, events, recent_added, needs_rescan }
 }
 
 fn handle_not_ready(payload: [u8], drive: u8) -> Vec<u8> needs { win32.Kernel32 } {
@@ -687,12 +766,15 @@ fn handle_not_ready(payload: [u8], drive: u8) -> Vec<u8> needs { win32.Kernel32 
             })
         }
         .Search { .. } => ipc.encode_error_resp(ipc.ERR_NOT_READY, "indexing")
+        .Recent { .. } => ipc.encode_error_resp(ipc.ERR_NOT_READY, "indexing")
     }
 }
 
 fn handle_payload(
     payload: [u8],
     idx: index.Index,
+    mut search_cache: index.SearchCache,
+    recent: index.RecentRing,
     mut winsxs_cache: WinsxsCache,
     journal_id: u64,
     cur_usn: i64,
@@ -736,7 +818,7 @@ fn handle_payload(
             let t0 = std.perf.now_ns()
             let lim = if limit == 0u8 || limit > ipc.MAX_RESULTS { ipc.MAX_RESULTS.to_u64() } else { limit.to_u64() }
             let cand_lim = if lim < 48u64 { 48u64 } else { lim }
-            let (hits, total) = idx.search(query, cand_lim)
+            let (hits, total) = idx.search_parsed(mut search_cache, query, cand_lim)
             let ranked: Vec<ipc.SearchResultItem> = Vec.with_capacity<ipc.SearchResultItem>(hits.len())
             let i: u64 = 0u64
             let winsxs_probes: u64 = 0u64
@@ -850,6 +932,38 @@ fn handle_payload(
                 items: out_items
             })
         }
+        .Recent { limit } => {
+            let lim = if limit == 0u8 || limit > ipc.MAX_RESULTS { ipc.MAX_RESULTS.to_u64() } else { limit.to_u64() }
+            let raw = recent.top_recent(lim * 2u64)
+            let items: Vec<ipc.RecentItem> = Vec.with_capacity<ipc.RecentItem>(lim)
+            let i: u64 = 0u64
+            while i < raw.len() && items.len() < lim {
+                let re = raw[i]
+                match idx.lookup_frn(re.frn) {
+                    .Some(ei) => {
+                        let e = idx.entries[ei.to_u64()]
+                        if !e.is_deleted() {
+                            let start = e.name_off.to_u64()
+                            let end = start + e.name_len.to_u64()
+                            let name = idx.names.view_of()[start..end]
+                            if !index.is_recent_noise(name, e.flags) {
+                                let p = idx.build_path_str(ei)
+                                if p.len() > 0u64 {
+                                    items.push(ipc.RecentItem {
+                                        timestamp_unix: re.timestamp_unix
+                                        is_dir: e.is_dir()
+                                        path: p
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    .None => ()
+                }
+                i += 1u64
+            }
+            ipc.encode_recent_resp(ipc.RecentResp { items })
+        }
     }
 }
 
@@ -916,6 +1030,7 @@ pub fn main() -> u8 {
         let root_frn = win32.query_root_frn(cfg.drive)
         let drive_val = cfg.drive
         let user_val = cfg.user_name.clone()
+        let index_junk_val = cfg.index_junk
         let cache_opt = cfg.cache_path.clone()
         let done_ch = std.sync.Channel.new<u8>(1u64)
         let done_tx = done_ch.sink()
@@ -933,7 +1048,7 @@ pub fn main() -> u8 {
                         }
                         match live_j {
                             .Some(lj) => {
-                                match load_cache_file(cp, drive_val, vol_serial, root_frn, user_val, lj) {
+                                match load_cache_file(cp, drive_val, vol_serial, root_frn, user_val, lj, index_junk_val) {
                                     .Hit { idx, journal_id, saved_usn, load_ms } => {
                                         .Ok {
                                             snap: Snapshot {
@@ -947,7 +1062,7 @@ pub fn main() -> u8 {
                                         }
                                     }
                                     .Miss { reason } => {
-                                        match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, reason)?) } catch { _ => Option<Snapshot>.None }) {
+                                        match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, index_junk_val, reason)?) } catch { _ => Option<Snapshot>.None }) {
                                             .Some(sn) => .Ok { snap: move sn }
                                             .None => .Err { msg: "Initial scan failed for ${drive_val}:\\" }
                                         }
@@ -955,7 +1070,7 @@ pub fn main() -> u8 {
                                 }
                             }
                             .None => {
-                                match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, "journal query failed")?) } catch { _ => Option<Snapshot>.None }) {
+                                match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, index_junk_val, "journal query failed")?) } catch { _ => Option<Snapshot>.None }) {
                                     .Some(sn) => .Ok { snap: move sn }
                                     .None => .Err { msg: "Initial scan failed for ${drive_val}:\\" }
                                 }
@@ -963,7 +1078,7 @@ pub fn main() -> u8 {
                         }
                     }
                     .None => {
-                        match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, "cache disabled")?) } catch { _ => Option<Snapshot>.None }) {
+                        match (try { Option<Snapshot>.Some(scan_snapshot(vh, drive_val, user_val, index_junk_val, "cache disabled")?) } catch { _ => Option<Snapshot>.None }) {
                             .Some(sn) => .Ok { snap: move sn }
                             .None => .Err { msg: "Initial scan failed for ${drive_val}:\\" }
                         }
@@ -1023,28 +1138,37 @@ pub fn main() -> u8 {
         let load_or_scan_ms = snap.scan_ms
         let idx = move snap.idx
         idx.set_show_other_users(cfg.show_other_users)
+        idx.set_index_junk(cfg.index_junk)
         let journal_id = snap.journal_id
         let cur_usn = snap.replay_usn
         let usn_buf: Vec<u8> = Vec.filled<u8>(USN_BUF_BYTES, 0u8)
         let name_utf8: Vec<u8> = Vec.with_capacity<u8>(512u64)
+        let recent = match cfg.recent_path {
+            .Some(rp) => load_recent_file(rp)
+            .None => index.RecentRing.new()
+        }
+        let search_cache = index.SearchCache.new()
 
         let t_rep0 = std.perf.now_ns()
-        let replay = drain_usn(vh, mut idx, journal_id, cur_usn, 256u64, mut usn_buf, mut name_utf8)
+        let replay = drain_usn(vh, mut idx, mut recent, unix_now_sec(), journal_id, cur_usn, 256u64, mut usn_buf, mut name_utf8)
         let replay_ms = (std.perf.now_ns() - t_rep0) / 1_000_000u64
         if loaded_from_cache && replay.needs_rescan {
             write_line("CACHE_REPLAY_FAIL -> full scan")
-            let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, "replay failed")? } catch { _ => return 1u8 }
+            let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, cfg.index_junk, "replay failed")? } catch { _ => return 1u8 }
             idx = move ns.idx
             idx.set_show_other_users(cfg.show_other_users)
+            idx.set_index_junk(cfg.index_junk)
+            search_cache.clear()
             journal_id = ns.journal_id
             cur_usn = ns.replay_usn
             loaded_from_cache = false
             cache_reason = "replay failed"
             load_or_scan_ms = ns.scan_ms
-            replay = drain_usn(vh, mut idx, journal_id, cur_usn, 256u64, mut usn_buf, mut name_utf8)
+            replay = drain_usn(vh, mut idx, mut recent, unix_now_sec(), journal_id, cur_usn, 256u64, mut usn_buf, mut name_utf8)
         }
         cur_usn = replay.next_usn
         let total_events: u64 = replay.events
+        let recent_dirty = replay.recent_added > 0u64
         let rescans: u64 = 0u64
         let served_reqs: u64 = 0u64
         let winsxs_cache = WinsxsCache.new()
@@ -1070,11 +1194,12 @@ pub fn main() -> u8 {
             .Some(pm) => "WS=${fmt_mb(pm.working_set_bytes)} PrivateWS=${fmt_mb(pm.private_working_set_bytes)} PeakWS=${fmt_mb(pm.peak_working_set_bytes)} PrivateCommit=${fmt_mb(pm.private_bytes)}"
             .None => "unavailable"
         }
-        write_line("READY drive=${dl}:\\ source=${if loaded_from_cache { "cache" } else { "scan" }} user=${cfg.user_name} show_other_users=${cfg.show_other_users} entries=${st.live_entries} (files=${st.live_files} dirs=${st.live_dirs}) index=${fmt_mb(st.total_index_bytes)} load_ms=$load_or_scan_ms replay=${replay.events} $mem_line")
+        write_line("READY drive=${dl}:\\ source=${if loaded_from_cache { "cache" } else { "scan" }} user=${cfg.user_name} show_other_users=${cfg.show_other_users} index_junk=${cfg.index_junk} recent=${recent.len()} entries=${st.live_entries} (files=${st.live_files} dirs=${st.live_dirs}) index=${fmt_mb(st.total_index_bytes)} load_ms=$load_or_scan_ms replay=${replay.events} $mem_line")
 
         let last_usn_ns = std.perf.now_ns()
         let last_jcheck_ns = last_usn_ns
         let last_save_ns = last_usn_ns
+        let last_recent_save_ns = last_usn_ns
         let events_at_save: u64 = total_events
         let idle_start_ns = last_usn_ns
         let idle_cpu0 = if cfg.idle_ms > 0u64 { win32.query_process_times() } else { Option<win32.ProcessTimes>.None }
@@ -1102,6 +1227,8 @@ pub fn main() -> u8 {
                     let resp = handle_payload(
                         req.payload.view_of(),
                         idx,
+                        mut search_cache,
+                        recent,
                         mut winsxs_cache,
                         journal_id,
                         cur_usn,
@@ -1128,7 +1255,7 @@ pub fn main() -> u8 {
                 last_usn_ns = now_ns
                 let t_dr0 = std.perf.now_ns()
                 mark_stage(cfg.trace_stage, "drain_usn usn=$cur_usn events=$total_events reqs=$served_reqs")
-                let dr = drain_usn(vh, mut idx, journal_id, cur_usn, 16u64, mut usn_buf, mut name_utf8)
+                let dr = drain_usn(vh, mut idx, mut recent, unix_now_sec(), journal_id, cur_usn, 16u64, mut usn_buf, mut name_utf8)
                 let dt_dr = (std.perf.now_ns() - t_dr0) / 1_000_000u64
                 if dt_dr > 250u64 {
                     write_line("SLOW_DRAIN ms=$dt_dr events=${dr.events}")
@@ -1136,18 +1263,24 @@ pub fn main() -> u8 {
                 if dr.needs_rescan {
                     write_line("RESCAN triggered by USN read error")
                     rescans += 1u64
-                    let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, "usn error")? } catch { _ => return 1u8 }
+                    let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, cfg.index_junk, "usn error")? } catch { _ => return 1u8 }
                     idx = move ns.idx
                     idx.set_show_other_users(cfg.show_other_users)
+                    idx.set_index_junk(cfg.index_junk)
+                    search_cache.clear()
                     journal_id = ns.journal_id
                     cur_usn = ns.replay_usn
                 } else {
                     cur_usn = dr.next_usn
                     total_events += dr.events
+                    if dr.recent_added > 0u64 {
+                        recent_dirty = true
+                    }
                 }
                 if idx.should_compact() {
                     let tc0 = std.perf.now_ns()
                     idx.compact()
+                    search_cache.clear()
                     let tc_ms = (std.perf.now_ns() - tc0) / 1_000_000u64
                     write_line("COMPACT #${idx.compactions} in ${tc_ms} ms")
                     match cfg.cache_path {
@@ -1164,12 +1297,26 @@ pub fn main() -> u8 {
                 }
             }
 
+            // Persist recent.bin atomically at most every 5 seconds when dirty.
+            if recent_dirty && now_ns - last_recent_save_ns >= 5_000_000_000u64 {
+                last_recent_save_ns = now_ns
+                match cfg.recent_path {
+                    .Some(rp) => {
+                        if save_recent_file(rp, recent) {
+                            recent_dirty = false
+                        }
+                    }
+                    .None => recent_dirty = false
+                }
+            }
+
             // Refresh cache every 30 minutes if many USN events accrued since last save.
             if now_ns - last_save_ns >= 1_800_000_000_000u64 && (total_events - events_at_save) >= 5000u64 {
                 last_save_ns = now_ns
                 match cfg.cache_path {
                     .Some(cp) => {
                         idx.compact()
+                        search_cache.clear()
                         let (saved, sms, sbytes) = save_cache_file(cp, idx, vol_serial, journal_id, cur_usn)
                         write_line("CACHE_SAVE periodic ok=$saved save_ms=$sms bytes=$sbytes path=$cp")
                         if saved { events_at_save = total_events }
@@ -1187,9 +1334,11 @@ pub fn main() -> u8 {
                 if !ok_cont {
                     write_line("RESCAN triggered by journal continuity check")
                     rescans += 1u64
-                    let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, "journal check")? } catch { _ => return 1u8 }
+                    let ns = try { scan_snapshot(vh, cfg.drive, cfg.user_name, cfg.index_junk, "journal check")? } catch { _ => return 1u8 }
                     idx = move ns.idx
                     idx.set_show_other_users(cfg.show_other_users)
+                    idx.set_index_junk(cfg.index_junk)
+                    search_cache.clear()
                     journal_id = ns.journal_id
                     cur_usn = ns.replay_usn
                 }
@@ -1212,16 +1361,26 @@ pub fn main() -> u8 {
             ps.wait_events(wait_ms)
         }
 
-        // Persist fresh snapshot on clean exit (dev stop-file or --once if dirty).
+        // Persist fresh snapshot and recent ring on clean exit (dev stop-file or --once if dirty).
         match cfg.cache_path {
             .Some(cp) => {
                 if !cfg.once && (total_events != events_at_save || !loaded_from_cache) {
                     idx.compact()
+                    search_cache.clear()
                     let (saved, sms, sbytes) = save_cache_file(cp, idx, vol_serial, journal_id, cur_usn)
                     write_line("CACHE_SAVE exit ok=$saved save_ms=$sms bytes=$sbytes path=$cp")
                 }
             }
             .None => ()
+        }
+        if !cfg.once && recent_dirty {
+            match cfg.recent_path {
+                .Some(rp) => {
+                    let saved_r = save_recent_file(rp, recent)
+                    write_line("RECENT_SAVE exit ok=$saved_r items=${recent.len()} path=$rp")
+                }
+                .None => ()
+            }
         }
 
         let end_mem = match win32.query_process_memory() {

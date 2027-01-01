@@ -686,6 +686,7 @@ pub struct Index {
     pub tail_offs: Vec<u32>
     pub current_user: str
     pub show_other_users: bool
+    pub index_junk: bool
     pub finalized: bool
 }
 
@@ -695,6 +696,10 @@ pub fn Index.set_current_user(mut idx: Index, user: str) {
 
 pub fn Index.set_show_other_users(mut idx: Index, show: bool) {
     idx.show_other_users = show
+}
+
+pub fn Index.set_index_junk(mut idx: Index, val: bool) {
+    idx.index_junk = val
 }
 
 pub fn Index.new(drive_letter: u8, root_frn: u64, est_entries: u64, mode: LookupMode) -> Index {
@@ -746,6 +751,7 @@ pub fn Index.new(drive_letter: u8, root_frn: u64, est_entries: u64, mode: Lookup
         tail_offs: Vec.new<u32>()
         current_user: ""
         show_other_users: false
+        index_junk: true
         finalized: false
     }
 }
@@ -894,6 +900,138 @@ pub fn is_ntfs_internal_name(name: [u8]) -> bool {
     false
 }
 
+/// Builds a `keep[0..n]` mask (1 = keep, 0 = drop) for compaction and `finalize()`.
+/// Always drops `FLAG_DELETED` entries. When `!idx.index_junk`, also drops `TIER_JUNK` entries
+/// EXCEPT ancestor directories needed by kept entries (e.g. `WinSxS\amd64_*` holding `TIER_WINSXS_EXE`).
+pub fn build_keep_mask(idx: Index) -> Vec<u8> {
+    let n = idx.entries.len()
+    let keep: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    if n == 0u64 { return keep }
+    keep[0] = 1u8
+    let drop_junk = !idx.index_junk
+    let i: u64 = 1u64
+    while i < n {
+        let e = idx.entries[i]
+        if !e.is_deleted() {
+            if !drop_junk || e.tier() != TIER_JUNK {
+                keep[i] = 1u8
+            }
+        }
+        i += 1u64
+    }
+    if drop_junk {
+        // Preserve any non-deleted ancestor directories of kept entries (so TIER_WINSXS_EXE keeps full path!).
+        let k: u64 = 1u64
+        while k < n {
+            if keep[k] == 1u8 {
+                let cur = idx.entries[k].parent_idx
+                let depth: u32 = 0u32
+                while depth < MAX_PATH_DEPTH && cur != ROOT_IDX && cur != NO_PARENT && cur.to_u64() < n {
+                    let cu = cur.to_u64()
+                    if keep[cu] == 1u8 { break }
+                    let ce = idx.entries[cu]
+                    if ce.is_deleted() { break }
+                    keep[cu] = 1u8
+                    cur = ce.parent_idx
+                    depth += 1u32
+                }
+            }
+            k += 1u64
+        }
+    }
+    keep
+}
+
+/// Drops `TIER_JUNK` entries in-place after `finalize()` while preserving ancestor dirs of kept
+/// entries (such as `TIER_WINSXS_EXE`) and keeping `frns` in ascending 48-bit MFT order.
+priv fn drop_junk_after_finalize(mut idx: Index) {
+    let old_n = idx.entries.len()
+    if old_n <= 1u64 { return }
+    let keep = build_keep_mask(idx)
+    let keep_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < old_n {
+        if keep[i] == 1u8 { keep_count += 1u64 }
+        i += 1u64
+    }
+    if keep_count == old_n { return }
+
+    let old_to_new: Vec<u32> = Vec.filled<u32>(old_n, NO_PARENT)
+    let new_entries: Vec<Entry> = Vec.with_capacity<Entry>(keep_count)
+    let new_frns: Vec<u64> = Vec.with_capacity<u64>(keep_count)
+    let new_names: Vec<u8> = Vec.with_capacity<u8>(idx.names.len())
+
+    old_to_new[0] = ROOT_IDX
+    new_entries.push(idx.entries[0])
+    new_frns.push(idx.frns[0])
+
+    let j: u64 = 1u64
+    while j < old_n {
+        if keep[j] == 1u8 {
+            let e = idx.entries[j]
+            let new_off = new_names.len()
+            let s = e.name_off.to_u64()
+            let en = s + e.name_len.to_u64()
+            new_names.push_bytes(idx.names.view_of()[s..en])
+            let new_i = new_entries.len().to_u32()
+            old_to_new[j] = new_i
+            e.name_off = new_off.to_u32()
+            new_entries.push(e)
+            new_frns.push(idx.frns[j])
+        }
+        j += 1u64
+    }
+
+    let new_n = new_entries.len()
+    let files: u64 = 0u64
+    let dirs: u64 = 1u64
+    let unresolved: u64 = 0u64
+    let internal_cnt: u64 = 1u64
+    let k: u64 = 1u64
+    while k < new_n {
+        let e = new_entries[k]
+        if e.parent_idx != NO_PARENT && e.parent_idx.to_u64() < old_n {
+            let mapped = old_to_new[e.parent_idx.to_u64()]
+            e.parent_idx = mapped
+            if mapped == NO_PARENT {
+                e.flags = e.flags | FLAG_UNRESOLVED
+            }
+        }
+        new_entries[k] = e
+        if e.is_dir() { dirs += 1u64 } else { files += 1u64 }
+        if e.is_unresolved() { unresolved += 1u64 }
+        if e.is_internal() { internal_cnt += 1u64 }
+        k += 1u64
+    }
+
+    let new_map = match idx.mode {
+        .Map => {
+            let m = FrnMap.new(new_n * 2u64)
+            let mi: u64 = 0u64
+            while mi < new_n {
+                m.insert(new_frns[mi], mi.to_u32())
+                mi += 1u64
+            }
+            move m
+        }
+        .BSearch => FrnMap.empty()
+    }
+
+    let new_names_len = new_names.len()
+    let _ = std.mem.replace<Vec<Entry>>(mut idx.entries, move new_entries)
+    let _ = std.mem.replace<Vec<u64>>(mut idx.frns, move new_frns)
+    let _ = std.mem.replace<Vec<u8>>(mut idx.names, move new_names)
+    let _ = std.mem.replace<FrnMap>(mut idx.frn_map, move new_map)
+    idx.base_frn_count = new_n
+    idx.tail_start_off = new_names_len
+    idx.file_count = files
+    idx.dir_count = dirs
+    idx.unresolved_count = unresolved
+    idx.internal_count = internal_cnt
+    idx.dead_name_bytes = 0u64
+    idx.deleted_count = 0u64
+}
+
 /// Resolves every scanned entry's `parent_idx`, frees `parent_frns`, marks NTFS internal
 /// entries (and their descendants), and optionally shrinks `Vec` allocations to exact length.
 pub fn Index.finalize(mut idx: Index, trim: bool) {
@@ -979,6 +1117,10 @@ pub fn Index.finalize(mut idx: Index, trim: bool) {
     }
     idx.internal_count = internal_total
     assign_rank_flags(mut idx)
+
+    if !idx.index_junk {
+        drop_junk_after_finalize(mut idx)
+    }
 
     if trim {
         trim_index(mut idx)

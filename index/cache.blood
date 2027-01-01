@@ -2,10 +2,11 @@
 ///
 /// File layout (all little-endian):
 ///   [0..8]   Magic: "BSIDX001"
-///   [8..12]  Format version: u32 (`CACHE_VERSION = 1`)
+///   [8..12]  Format version: u32 (`CACHE_VERSION = 2`)
 ///   [12]     Drive letter: u8 (uppercase ASCII)
 ///   [13]     Lookup mode: u8 (1 = BSearch)
-///   [14..16] Reserved flags: u16 (0)
+///   [14]     Cache flags: u8 (bit 0 = `CACHE_FLAG_INDEX_JUNK`)
+///   [15]     Reserved: u8 (0)
 ///   [16..20] Volume serial number: u32
 ///   [20..24] User name byte length: u32
 ///   [24..32] Root FRN: u64
@@ -28,8 +29,9 @@
 namespace index
 
 pub const CACHE_MAGIC_LEN: u64 = 8u64
-pub const CACHE_VERSION: u32 = 1u32
+pub const CACHE_VERSION: u32 = 2u32
 pub const CACHE_MODE_BSEARCH: u8 = 1u8
+pub const CACHE_FLAG_INDEX_JUNK: u8 = 1u8
 pub const CACHE_HEADER_BYTES: u64 = 104u64
 pub const MAX_CACHE_USER_BYTES: u32 = 256u32
 pub const MAX_CACHE_ENTRIES: u64 = 50_000_000u64
@@ -39,6 +41,7 @@ pub struct CacheHeader {
     pub version: u32
     pub drive: u8
     pub mode: u8
+    pub index_junk: bool
     pub volume_serial: u32
     pub root_frn: u64
     pub journal_id: u64
@@ -58,6 +61,7 @@ pub enum CacheReject {
     BadVersion
     BadDrive
     BadMode
+    BadIndexJunk
     BadVolumeSerial
     BadRootFrn
     BadUser
@@ -77,6 +81,7 @@ pub fn CacheReject.reason(r: CacheReject) -> str {
         .BadVersion => "version mismatch"
         .BadDrive => "drive mismatch"
         .BadMode => "lookup mode mismatch"
+        .BadIndexJunk => "index_junk mismatch"
         .BadVolumeSerial => "volume serial mismatch"
         .BadRootFrn => "root FRN mismatch"
         .BadUser => "user profile mismatch"
@@ -189,7 +194,7 @@ pub fn encode_cache_header(hdr: CacheHeader, mut out: [u8]) {
     wr_u32_le_c(mut out, 8u64, hdr.version)
     out[12] = hdr.drive
     out[13] = hdr.mode
-    out[14] = 0u8
+    out[14] = if hdr.index_junk { CACHE_FLAG_INDEX_JUNK } else { 0u8 }
     out[15] = 0u8
     wr_u32_le_c(mut out, 16u64, hdr.volume_serial)
     wr_u32_le_c(mut out, 20u64, hdr.user_len)
@@ -233,6 +238,7 @@ pub fn decode_cache_header(b: [u8]) -> CacheHeader fails { CacheReject } {
         version
         drive: b[12]
         mode
+        index_junk: (b[14] & CACHE_FLAG_INDEX_JUNK) != 0u8
         volume_serial: rd_u32_le_c(b, 16u64)
         root_frn: rd_u64_le_c(b, 24u64)
         journal_id: rd_u64_le_c(b, 32u64)
@@ -259,10 +265,12 @@ pub fn validate_cache_header(
     live_journal_id: u64,
     live_first_usn: i64,
     live_next_usn: i64,
+    expected_index_junk: bool,
 ) fails { CacheReject } {
     if hdr.version != CACHE_VERSION { fail CacheReject.BadVersion }
     if hdr.drive != expected_drive { fail CacheReject.BadDrive }
     if hdr.mode != CACHE_MODE_BSEARCH { fail CacheReject.BadMode }
+    if hdr.index_junk != expected_index_junk { fail CacheReject.BadIndexJunk }
     if hdr.volume_serial == 0u32 || hdr.volume_serial != expected_vol_serial {
         fail CacheReject.BadVolumeSerial
     }
@@ -383,6 +391,7 @@ pub fn Index.from_cache(
         tail_offs: Vec.new<u32>()
         current_user: user_name.clone()
         show_other_users: false
+        index_junk: hdr.index_junk
         finalized: true
     }
     validate_loaded_index(idx)?

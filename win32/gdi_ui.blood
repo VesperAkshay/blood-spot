@@ -1,0 +1,617 @@
+/// Pure-Blood native Win32 GDI floating panel backend (ZERO D3D12, ZERO DirectWrite, ZERO pkg/ui).
+/// Drops spotlight.exe RAM from ~93 MB (D3D12 shader compiler + media drivers) down to ~6-10 MB!
+namespace win32
+
+// Window styles & flags
+pub const WS_POPUP: u32 = 0x8000_0000u32
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000u32
+pub const WS_EX_TOPMOST: u32 = 0x0000_0008u32
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080u32
+pub const SW_HIDE: i32 = 0
+pub const SW_SHOW: i32 = 5
+pub const SWP_NOZORDER: u32 = 0x0004u32
+pub const SWP_NOACTIVATE: u32 = 0x0010u32
+pub const SWP_SHOWWINDOW: u32 = 0x0040u32
+pub const HWND_TOPMOST: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const IDC_ARROW: u64 = 32512u64
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2u32
+pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: u64 = 0xFFFF_FFFF_FFFF_FFFBu64
+
+// Messages
+pub const PM_REMOVE: u32 = 0x0001u32
+pub const QS_ALLINPUT: u32 = 0x04FFu32
+pub const WM_DESTROY: u32 = 0x0002u32
+pub const WM_PAINT: u32 = 0x000Fu32
+pub const WM_CLOSE: u32 = 0x0010u32
+pub const WM_QUIT: u32 = 0x0012u32
+pub const WM_KEYDOWN: u32 = 0x0100u32
+pub const WM_KEYUP: u32 = 0x0101u32
+pub const WM_CHAR: u32 = 0x0102u32
+pub const WM_SYSKEYDOWN: u32 = 0x0104u32
+pub const WM_LBUTTONDOWN: u32 = 0x0201u32
+pub const WM_MOUSEMOVE: u32 = 0x0200u32
+pub const WM_MOUSEWHEEL: u32 = 0x020Au32
+pub const WM_HOTKEY: u32 = 0x0312u32
+
+// Virtual keys
+pub const VK_BACK: u32 = 0x08u32
+pub const VK_TAB: u32 = 0x09u32
+pub const VK_RETURN: u32 = 0x0Du32
+pub const VK_SHIFT: i32 = 0x10
+pub const VK_CONTROL: i32 = 0x11
+pub const VK_MENU: i32 = 0x12
+pub const VK_ESCAPE: u32 = 0x1Bu32
+pub const VK_SPACE: u32 = 0x20u32
+pub const VK_END: u32 = 0x23u32
+pub const VK_HOME: u32 = 0x24u32
+pub const VK_LEFT: u32 = 0x25u32
+pub const VK_UP: u32 = 0x26u32
+pub const VK_RIGHT: u32 = 0x27u32
+pub const VK_DOWN: u32 = 0x28u32
+pub const VK_DELETE: u32 = 0x2Eu32
+
+// Hotkey modifiers (Win32 RegisterHotKey)
+pub const MOD_ALT: u32 = 0x0001u32
+pub const MOD_CONTROL: u32 = 0x0002u32
+pub const MOD_SHIFT: u32 = 0x0004u32
+pub const MOD_WIN: u32 = 0x0008u32
+pub const MOD_NOREPEAT: u32 = 0x4000u32
+
+// GDI & DrawText constants
+pub const TRANSPARENT_BK: i32 = 1
+pub const SRCCOPY: u32 = 0x00CC_0020u32
+pub const DI_NORMAL: u32 = 0x0003u32
+pub const DT_LEFT: u32 = 0x0000_0000u32
+pub const DT_CENTER: u32 = 0x0000_0001u32
+pub const DT_RIGHT: u32 = 0x0000_0002u32
+pub const DT_VCENTER: u32 = 0x0000_0004u32
+pub const DT_SINGLELINE: u32 = 0x0000_0020u32
+pub const DT_NOPREFIX: u32 = 0x0000_0800u32
+pub const DT_END_ELLIPSIS: u32 = 0x0000_8000u32
+pub const CF_UNICODETEXT: u32 = 13u32
+pub const GMEM_FIXED: u32 = 0x0000u32
+
+pub const FW_REGULAR: i32 = 400
+pub const FW_MEDIUM: i32 = 500
+pub const FW_SEMIBOLD: i32 = 600
+pub const FW_BOLD: i32 = 700
+pub const CLEARTYPE_QUALITY: u32 = 5u32
+
+/// Converts RGB bytes into Win32 `COLORREF` (`0x00BBGGRR`).
+@inline
+pub fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16)
+}
+
+/// Linearly blends `fg` over `bg` using `alpha` in `[0.0, 1.0]` (for crisp 1px hairlines over solid surfaces).
+pub fn blend_rgb(bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8, alpha: f32) -> u32 {
+    let inv = 1.0 - alpha
+    let r = (bg_r.to_f32() * inv + fg_r.to_f32() * alpha).to_u8()
+    let g = (bg_g.to_f32() * inv + fg_g.to_f32() * alpha).to_u8()
+    let b = (bg_b.to_f32() * inv + fg_b.to_f32() * alpha).to_u8()
+    rgb(r, g, b)
+}
+
+@target(os: "windows")
+pub shareable extern service GdiUiWin32 {
+    fn get_module_handle_w(name_ptr: u64) -> u64 = "GetModuleHandleW"
+    fn get_module_handle_str(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn get_proc_address(mod_h: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn global_lock(mem: u64) -> u64 = "GlobalLock"
+    fn global_unlock(mem: u64) -> i32 = "GlobalUnlock"
+    fn global_size(mem: u64) -> u64 = "GlobalSize"
+    fn lstrcpy_w_ptr(dst_ptr: u64, @ptr src: [u16]) -> u64 = "lstrcpyW"
+
+    fn register_class_ex_w(@ptr wc: [u8]) -> u16 = "RegisterClassExW"
+    fn create_window_ex_w(
+        ex_style: u32,
+        @ptr cls_name: [u16],
+        @ptr win_name: [u16],
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: u64,
+        menu: u64,
+        hinst: u64,
+        param: u64,
+    ) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn get_foreground_window() -> u64 = "GetForegroundWindow"
+    fn set_focus(hwnd: u64) -> u64 = "SetFocus"
+    fn peek_message_w(@ptr mut msg: [u8], hwnd: u64, fmin: u32, fmax: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn translate_message(@ptr msg: [u8]) -> i32 = "TranslateMessage"
+    fn dispatch_message_w(@ptr msg: [u8]) -> i64 = "DispatchMessageW"
+    fn msg_wait_for_multiple_objects(count: u32, handles: u64, wait_all: i32, ms: u32, wake_mask: u32) -> u32 = "MsgWaitForMultipleObjects"
+    fn begin_paint(hwnd: u64, @ptr mut ps: [u8]) -> u64 = "BeginPaint"
+    fn end_paint(hwnd: u64, @ptr ps: [u8]) -> i32 = "EndPaint"
+    fn invalidate_rect(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn get_cursor_pos(@ptr mut pt: [u8]) -> i32 = "GetCursorPos"
+    fn monitor_from_point(pt: u64, flags: u32) -> u64 = "MonitorFromPoint"
+    fn get_monitor_info_w(hmon: u64, @ptr mut mi: [u8]) -> i32 = "GetMonitorInfoW"
+    fn get_dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn set_dpi_aware_ctx(ctx: u64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn register_hot_key(hwnd: u64, id: i32, fs_mods: u32, vk: u32) -> i32 = "RegisterHotKey"
+    fn unregister_hot_key(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn get_key_state(vk: i32) -> i16 = "GetKeyState"
+    fn fill_rect(hdc: u64, @ptr rect: [u8], hbrush: u64) -> i32 = "FillRect"
+    fn draw_text_w(hdc: u64, @ptr text: [u16], len: i32, @ptr rect: [u8], fmt: u32) -> i32 = "DrawTextW"
+    fn draw_icon_ex(hdc: u64, x: i32, y: i32, hicon: u64, cx: i32, cy: i32, step: u32, flick: u64, flags: u32) -> i32 = "DrawIconEx"
+    fn load_cursor_w(hinst: u64, name: u64) -> u64 = "LoadCursorW"
+    fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+    fn get_clipboard_data(fmt: u32) -> u64 = "GetClipboardData"
+
+    fn create_compatible_bitmap(hdc: u64, cx: i32, cy: i32) -> u64 = "CreateCompatibleBitmap"
+    fn create_dib_section(hdc: u64, @ptr bmi: [u8], usage: u32, mut bits_out: u64, section: u64, off: u32) -> u64 = "CreateDIBSection"
+    fn select_object(hdc: u64, obj: u64) -> u64 = "SelectObject"
+    fn create_solid_brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn create_font_w(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strike: u32,
+        charset: u32,
+        out_prec: u32,
+        clip_prec: u32,
+        quality: u32,
+        pitch: u32,
+        @ptr face: [u16],
+    ) -> u64 = "CreateFontW"
+    fn set_bk_mode(hdc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn set_text_color(hdc: u64, color: u32) -> u32 = "SetTextColor"
+    fn bit_blt(dst: u64, dx: i32, dy: i32, cx: i32, cy: i32, src: u64, sx: i32, sy: i32, rop: u32) -> i32 = "BitBlt"
+    fn gdi_flush() -> i32 = "GdiFlush"
+    fn get_text_extent_point32_w(hdc: u64, @ptr text: [u16], len: i32, @ptr mut sz: [u8]) -> i32 = "GetTextExtentPoint32W"
+}
+
+@overflow(wrap)
+priv fn wr_i32_le(mut b: [u8], off: u64, v: i32) {
+    write_u32_le(mut b, off, v.to_u32())
+}
+
+@overflow(wrap)
+priv fn rd_i32_le(b: [u8], off: u64) -> i32 {
+    read_u32_le(b, off).to_i32()
+}
+
+/// Extracted `SHGetFileInfoW` icon handle (`HICON`), drawn directly via `DrawIconEx` (zero texture copy!).
+pub fn extract_shell_hicon(path: str, is_dir: bool, use_attrs: bool) -> u64 needs { IconWin32 } {
+    if std.os.target_os() != 2u8 || path.len() == 0u64 { return 0u64 }
+    let wpath = utf8_to_wide_nul(path)
+    let shfi: [u8; 704] = [0u8; 704]
+    let attrs: u32 = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { 0x80u32 }
+    let flags: u32 = SHGFI_ICON // SHGFI_LARGEICON is 0x0
+    if use_attrs {
+        flags = flags | SHGFI_USEFILEATTRIBUTES
+    }
+    let ok = IconWin32.sh_get_file_info_w(wpath.view_of(), attrs, mut shfi, 692u32, flags)
+    if ok == 0u64 { return 0u64 }
+    read_u64_le(shfi, 0u64)
+}
+
+pub fn destroy_hicon(hicon: u64) needs { IconWin32 } {
+    if std.os.target_os() != 2u8 || hicon == 0u64 { return }
+    let _ = IconWin32.destroy_icon(hicon)
+}
+
+/// Enables Per-Monitor V2 DPI awareness so GDI fonts and icons render razor-sharp at any display scale.
+pub fn enable_per_monitor_dpi() needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let _ = GdiUiWin32.set_dpi_aware_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+}
+
+pub fn is_ctrl_down() -> bool needs { GdiUiWin32 } {
+    (GdiUiWin32.get_key_state(VK_CONTROL).to_u16() & 0x8000u16) != 0u16
+}
+
+pub fn is_alt_down() -> bool needs { GdiUiWin32 } {
+    (GdiUiWin32.get_key_state(VK_MENU).to_u16() & 0x8000u16) != 0u16
+}
+
+pub fn is_shift_down() -> bool needs { GdiUiWin32 } {
+    (GdiUiWin32.get_key_state(VK_SHIFT).to_u16() & 0x8000u16) != 0u16
+}
+
+/// Reads plain UTF-8 text from the Windows clipboard (`CF_UNICODETEXT`), sanitized to single line.
+pub fn read_clipboard_text(hwnd: u64) -> Option<str> needs { GdiUiWin32, PipeWin32 } {
+    if std.os.target_os() != 2u8 { return .None }
+    if GdiUiWin32.open_clipboard(hwnd) == 0 { return .None }
+    defer { let _ = GdiUiWin32.close_clipboard() }
+    let hdata = GdiUiWin32.get_clipboard_data(CF_UNICODETEXT)
+    if hdata == 0u64 { return .None }
+    let ptr = GdiUiWin32.global_lock(hdata)
+    if ptr == 0u64 { return .None }
+    defer { let _ = GdiUiWin32.global_unlock(hdata) }
+    let max_chars = PipeWin32.lstrlen_w(ptr)
+    if max_chars <= 0 { return .None }
+    let cap = if max_chars > 256 { 256 } else { max_chars }
+    let wbuf: Vec<u16> = Vec.filled<u16>((cap + 1).to_u64(), 0u16)
+    let _ = PipeWin32.lstrcpyn_w(mut wbuf.view_of_mut(), ptr, cap + 1)
+    let bytes: Vec<u8> = Vec.with_capacity<u8>((cap * 2).to_u64())
+    let i: u64 = 0u64
+    while i < cap.to_u64() && wbuf[i] != 0u16 {
+        let u = wbuf[i]
+        bytes.push((u & 0xFFu16).to_u8())
+        bytes.push((u >> 8).to_u8())
+        i += 1u64
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    utf16le_to_utf8(bytes.view_of(), 0u64, bytes.len(), mut out)
+    // Strip CR/LF/TAB for single-line search bar paste.
+    let clean: Vec<u8> = Vec.with_capacity<u8>(out.len())
+    let j: u64 = 0u64
+    while j < out.len() {
+        let b = out[j]
+        if b == '\r' || b == '\n' || b == '\t' {
+            clean.push(' ')
+        } else {
+            clean.push(b)
+        }
+        j += 1u64
+    }
+    .Some(std.text.from_utf8_lossy(clean.view_of()))
+}
+
+pub struct GdiFont {
+    pub raw: u64
+}
+
+pub fn GdiFont.create(face: str, px_height: i32, weight: i32) -> GdiFont needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return GdiFont { raw: 0u64 } }
+    let wface = utf8_to_wide_nul(face)
+    let h = GdiUiWin32.create_font_w(
+        -px_height,
+        0,
+        0,
+        0,
+        weight,
+        0u32,
+        0u32,
+        0u32,
+        1u32, // DEFAULT_CHARSET
+        0u32,
+        0u32,
+        CLEARTYPE_QUALITY,
+        0u32,
+        wface.view_of(),
+    )
+    GdiFont { raw: h }
+}
+
+pub fn GdiFont.destroy(move f: GdiFont) needs { IconWin32 } {
+    if std.os.target_os() != 2u8 || f.raw == 0u64 { return }
+    let _ = IconWin32.delete_object(f.raw)
+}
+
+pub struct GdiEvent {
+    pub kind: u32 // 0=none, 1=quit/close, 2=hotkey, 3=keydown, 4=syskeydown, 5=char, 6=lclick, 7=mousemove, 8=wheel, 9=paint
+    pub wparam: u64
+    pub lparam: i64
+}
+
+pub struct GdiCanvas {
+    pub hwnd: u64
+    mem_dc: u64
+    dib_bmp: u64
+    old_bmp: u64
+    pub width: i32
+    pub height: i32
+    pub dpi: u32
+}
+
+pub fn GdiWindow_create(width: i32, height: i32, title: str, start_hidden: bool) -> Option<GdiCanvas> needs { GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 { return .None }
+    let hinst = GdiUiWin32.get_module_handle_w(0u64)
+    let user32_w = utf8_to_wide_nul("user32.dll")
+    let h_u32 = GdiUiWin32.get_module_handle_str(user32_w.view_of())
+    let def_name: [u8; 15] = ['D', 'e', 'f', 'W', 'i', 'n', 'd', 'o', 'w', 'P', 'r', 'o', 'c', 'W', 0u8]
+    let def_proc = GdiUiWin32.get_proc_address(h_u32, def_name)
+    if def_proc == 0u64 { return .None }
+
+    let cls_w = utf8_to_wide_nul("BloodSpotlightGdiV1")
+    let cls_ptr = GdiUiWin32.global_alloc(GMEM_FIXED, cls_w.len() * 2u64)
+    if cls_ptr == 0u64 { return .None }
+    let _ = GdiUiWin32.lstrcpy_w_ptr(cls_ptr, cls_w.view_of())
+
+    let cursor = GdiUiWin32.load_cursor_w(0u64, IDC_ARROW)
+    let wc: [u8; 80] = [0u8; 80]
+    write_u32_le(mut wc, 0u64, 80u32)      // cbSize
+    write_u32_le(mut wc, 4u64, 0u32)       // style
+    write_u64_le(mut wc, 8u64, def_proc)   // lpfnWndProc
+    write_u64_le(mut wc, 24u64, hinst)     // hInstance
+    write_u64_le(mut wc, 40u64, cursor)    // hCursor
+    write_u64_le(mut wc, 48u64, 0u64)      // hbrBackground = NULL (no erase flash)
+    write_u64_le(mut wc, 64u64, cls_ptr)   // lpszClassName
+    let _ = GdiUiWin32.register_class_ex_w(wc)
+
+    let title_w = utf8_to_wide_nul(title)
+    let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+    let style = WS_POPUP | WS_CLIPCHILDREN
+    let hwnd = GdiUiWin32.create_window_ex_w(
+        ex_style,
+        cls_w.view_of(),
+        title_w.view_of(),
+        style,
+        100,
+        100,
+        width,
+        height,
+        0u64,
+        0u64,
+        hinst,
+        0u64,
+    )
+    if hwnd == 0u64 { return .None }
+
+    let dpi = GdiUiWin32.get_dpi_for_window(hwnd)
+    if dpi == 0u32 { dpi = 96u32 }
+
+    let screen_dc = IconWin32.get_dc(hwnd)
+    let mem_dc = IconWin32.create_compatible_dc(screen_dc)
+    let bmi: [u8; 40] = [0u8; 40]
+    write_u32_le(mut bmi, 0u64, 40u32)     // biSize
+    wr_i32_le(mut bmi, 4u64, width)        // biWidth
+    wr_i32_le(mut bmi, 8u64, -height)      // biHeight (top-down!)
+    write_u32_le(mut bmi, 12u64, 1u32 | (32u32 << 16)) // biPlanes=1, biBitCount=32
+    let bits_ptr: u64 = 0u64
+    let dib = GdiUiWin32.create_dib_section(screen_dc, bmi, 0u32, mut bits_ptr, 0u64, 0u32)
+    let old = GdiUiWin32.select_object(mem_dc, dib)
+    let _ = IconWin32.release_dc(hwnd, screen_dc)
+
+    if !start_hidden {
+        let _ = GdiUiWin32.show_window(hwnd, SW_SHOW)
+        let _ = GdiUiWin32.set_foreground_window(hwnd)
+        let _ = GdiUiWin32.set_focus(hwnd)
+    }
+
+    .Some(GdiCanvas { hwnd, mem_dc, dib_bmp: dib, old_bmp: old, width, height, dpi })
+}
+
+pub fn GdiCanvas.resize(mut c: GdiCanvas, new_w: i32, new_h: i32) needs { GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    if new_w == c.width && new_h == c.height { return }
+    let screen_dc = IconWin32.get_dc(c.hwnd)
+    let bmi: [u8; 40] = [0u8; 40]
+    write_u32_le(mut bmi, 0u64, 40u32)
+    wr_i32_le(mut bmi, 4u64, new_w)
+    wr_i32_le(mut bmi, 8u64, -new_h)
+    write_u32_le(mut bmi, 12u64, 1u32 | (32u32 << 16))
+    let bits_ptr: u64 = 0u64
+    let new_dib = GdiUiWin32.create_dib_section(screen_dc, bmi, 0u32, mut bits_ptr, 0u64, 0u32)
+    let _ = IconWin32.release_dc(c.hwnd, screen_dc)
+    if new_dib != 0u64 {
+        let _ = GdiUiWin32.select_object(c.mem_dc, new_dib)
+        if c.dib_bmp != 0u64 {
+            let _ = IconWin32.delete_object(c.dib_bmp)
+        }
+        c.dib_bmp = new_dib
+    }
+    c.width = new_w
+    c.height = new_h
+    let _ = GdiUiWin32.set_window_pos(c.hwnd, HWND_TOPMOST, 0, 0, new_w, new_h, 0x0002u32 | SWP_NOACTIVATE) // SWP_NOMOVE
+}
+
+pub fn GdiCanvas.center_at_cursor(mut c: GdiCanvas, panel_w: i32, base_h: i32) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let pt: [u8; 8] = [0u8; 8]
+    if GdiUiWin32.get_cursor_pos(mut pt) == 0 { return }
+    let packed_pt = read_u64_le(pt, 0u64)
+    let hmon = GdiUiWin32.monitor_from_point(packed_pt, MONITOR_DEFAULTTONEAREST)
+    let mi: [u8; 40] = [0u8; 40]
+    write_u32_le(mut mi, 0u64, 40u32)
+    if GdiUiWin32.get_monitor_info_w(hmon, mut mi) == 0 { return }
+    // rcWork @ offset 20..36
+    let wl = rd_i32_le(mi, 20u64)
+    let wt = rd_i32_le(mi, 24u64)
+    let wr = rd_i32_le(mi, 28u64)
+    let wb = rd_i32_le(mi, 32u64)
+    let cx = wl + ((wr - wl) - panel_w) / 2
+    let cy = wt + ((wb - wt) - base_h) * 24 / 100
+    let _ = GdiUiWin32.set_window_pos(c.hwnd, HWND_TOPMOST, cx, cy, c.width, c.height, SWP_NOACTIVATE)
+}
+
+pub fn GdiCanvas.set_visible(c: GdiCanvas, visible: bool) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    if visible {
+        let _ = GdiUiWin32.show_window(c.hwnd, SW_SHOW)
+        let _ = GdiUiWin32.set_foreground_window(c.hwnd)
+        let _ = GdiUiWin32.set_focus(c.hwnd)
+    } else {
+        let _ = GdiUiWin32.show_window(c.hwnd, SW_HIDE)
+    }
+}
+
+pub fn GdiCanvas.is_foreground(c: GdiCanvas) -> bool needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return true }
+    GdiUiWin32.get_foreground_window() == c.hwnd
+}
+
+pub fn GdiCanvas.register_hotkey(c: GdiCanvas, id: i32, mods: u32, vk: u32) -> bool needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return false }
+    GdiUiWin32.register_hot_key(c.hwnd, id, mods | MOD_NOREPEAT, vk) != 0
+}
+
+pub fn GdiCanvas.unregister_hotkey(c: GdiCanvas, id: i32) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let _ = GdiUiWin32.unregister_hot_key(c.hwnd, id)
+}
+
+pub fn GdiCanvas.fill_rect_rgb(c: GdiCanvas, x: i32, y: i32, w: i32, h: i32, color_ref: u32) needs { GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 || w <= 0 || h <= 0 { return }
+    let r: [u8; 16] = [0u8; 16]
+    wr_i32_le(mut r, 0u64, x)
+    wr_i32_le(mut r, 4u64, y)
+    wr_i32_le(mut r, 8u64, x + w)
+    wr_i32_le(mut r, 12u64, y + h)
+    let br = GdiUiWin32.create_solid_brush(color_ref)
+    if br == 0u64 { return }
+    let _ = GdiUiWin32.fill_rect(c.mem_dc, r, br)
+    let _ = IconWin32.delete_object(br)
+}
+
+pub fn GdiCanvas.stroke_rect_rgb(c: GdiCanvas, x: i32, y: i32, w: i32, h: i32, t: i32, color_ref: u32) needs { GdiUiWin32, IconWin32 } {
+    c.fill_rect_rgb(x, y, w, t, color_ref)
+    c.fill_rect_rgb(x, y + h - t, w, t, color_ref)
+    c.fill_rect_rgb(x, y, t, h, color_ref)
+    c.fill_rect_rgb(x + w - t, y, t, h, color_ref)
+}
+
+pub fn GdiCanvas.draw_text(
+    c: GdiCanvas,
+    text: str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    font: GdiFont,
+    color_ref: u32,
+    align_fmt: u32,
+) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 || text.len() == 0u64 { return }
+    let old_f = GdiUiWin32.select_object(c.mem_dc, font.raw)
+    let _ = GdiUiWin32.set_bk_mode(c.mem_dc, TRANSPARENT_BK)
+    let _ = GdiUiWin32.set_text_color(c.mem_dc, color_ref)
+    let wtxt = utf8_to_wide_nul(text)
+    let ch_len = (wtxt.len() - 1u64).to_i32()
+    let r: [u8; 16] = [0u8; 16]
+    wr_i32_le(mut r, 0u64, x)
+    wr_i32_le(mut r, 4u64, y)
+    wr_i32_le(mut r, 8u64, x + w)
+    wr_i32_le(mut r, 12u64, y + h)
+    let _ = GdiUiWin32.draw_text_w(c.mem_dc, wtxt.view_of(), ch_len, r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align_fmt)
+    let _ = GdiUiWin32.select_object(c.mem_dc, old_f)
+}
+
+pub fn GdiCanvas.measure_text_w(c: GdiCanvas, text: str, font: GdiFont) -> i32 needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 || text.len() == 0u64 { return 0 }
+    let old_f = GdiUiWin32.select_object(c.mem_dc, font.raw)
+    let wtxt = utf8_to_wide_nul(text)
+    let ch_len = (wtxt.len() - 1u64).to_i32()
+    let sz: [u8; 8] = [0u8; 8]
+    let ok = GdiUiWin32.get_text_extent_point32_w(c.mem_dc, wtxt.view_of(), ch_len, mut sz)
+    let _ = GdiUiWin32.select_object(c.mem_dc, old_f)
+    if ok == 0 { return 0 }
+    rd_i32_le(sz, 0u64)
+}
+
+pub fn GdiCanvas.draw_icon(c: GdiCanvas, hicon: u64, x: i32, y: i32, size: i32) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 || hicon == 0u64 { return }
+    let _ = GdiUiWin32.draw_icon_ex(c.mem_dc, x, y, hicon, size, size, 0u32, 0u64, DI_NORMAL)
+}
+
+pub fn GdiCanvas.present(c: GdiCanvas) needs { GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let _ = GdiUiWin32.gdi_flush()
+    let dc = IconWin32.get_dc(c.hwnd)
+    if dc != 0u64 {
+        let _ = GdiUiWin32.bit_blt(dc, 0, 0, c.width, c.height, c.mem_dc, 0, 0, SRCCOPY)
+        let _ = IconWin32.release_dc(c.hwnd, dc)
+    }
+}
+
+pub fn GdiCanvas.paint_from_wm_paint(c: GdiCanvas) needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    let ps: [u8; 72] = [0u8; 72]
+    let dc = GdiUiWin32.begin_paint(c.hwnd, mut ps)
+    if dc != 0u64 {
+        let _ = GdiUiWin32.bit_blt(dc, 0, 0, c.width, c.height, c.mem_dc, 0, 0, SRCCOPY)
+    }
+    let _ = GdiUiWin32.end_paint(c.hwnd, ps)
+}
+
+/// Saves the current backbuffer to a 32-bit uncompressed BMP file (zero extra libraries, for visual verification!).
+pub fn GdiCanvas.save_bmp(c: GdiCanvas, path: str) -> bool needs { Kernel32, PipeWin32, GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 { return false }
+    let _ = GdiUiWin32.gdi_flush()
+    let row_bytes = (c.width * 4).to_u64()
+    let img_bytes = row_bytes * c.height.to_u64()
+    let bmi: [u8; 40] = [0u8; 40]
+    write_u32_le(mut bmi, 0u64, 40u32)
+    wr_i32_le(mut bmi, 4u64, c.width)
+    wr_i32_le(mut bmi, 8u64, c.height) // bottom-up for standard BMP compatibility
+    write_u32_le(mut bmi, 12u64, 1u32 | (32u32 << 16))
+    let px: Vec<u8> = Vec.filled<u8>(img_bytes, 0u8)
+    let got = IconWin32.get_di_bits(c.mem_dc, c.dib_bmp, 0u32, c.height.to_u32(), mut px.view_of_mut(), mut bmi, 0u32)
+    if got == 0 { return false }
+
+    let fh = match WinFile.open_write(path) {
+        .Some(f) => f
+        .None => return false
+    }
+    let fhdr: [u8; 14] = [0u8; 14]
+    fhdr[0] = 'B'
+    fhdr[1] = 'M'
+    write_u32_le(mut fhdr, 2u64, (54u64 + img_bytes).to_u32())
+    write_u32_le(mut fhdr, 10u64, 54u32)
+    let ok = fh.write_all(fhdr) && fh.write_all(bmi) && fh.write_all(px.view_of())
+    fh.close()
+    ok
+}
+
+pub fn GdiCanvas.poll_event(c: GdiCanvas, timeout_ms: u32) -> GdiEvent needs { GdiUiWin32 } {
+    if std.os.target_os() != 2u8 {
+        return GdiEvent { kind: 0u32, wparam: 0u64, lparam: 0i64 }
+    }
+    let msg: [u8; 48] = [0u8; 48]
+    if GdiUiWin32.peek_message_w(mut msg, 0u64, 0u32, 0u32, PM_REMOVE) == 0 {
+        let _ = GdiUiWin32.msg_wait_for_multiple_objects(0u32, 0u64, 0, timeout_ms, QS_ALLINPUT)
+        if GdiUiWin32.peek_message_w(mut msg, 0u64, 0u32, 0u32, PM_REMOVE) == 0 {
+            return GdiEvent { kind: 0u32, wparam: 0u64, lparam: 0i64 }
+        }
+    }
+    let m = read_u32_le(msg, 8u64)
+    let wp = read_u64_le(msg, 16u64)
+    let lp = read_i64_le(msg, 24u64)
+    let _ = GdiUiWin32.translate_message(msg)
+    let _ = GdiUiWin32.dispatch_message_w(msg)
+
+    let kind: u32 = if m == WM_QUIT || m == WM_CLOSE || m == WM_DESTROY {
+        1u32
+    } else if m == WM_HOTKEY {
+        2u32
+    } else if m == WM_KEYDOWN {
+        3u32
+    } else if m == WM_SYSKEYDOWN {
+        4u32
+    } else if m == WM_CHAR {
+        5u32
+    } else if m == WM_LBUTTONDOWN {
+        6u32
+    } else if m == WM_MOUSEMOVE {
+        7u32
+    } else if m == WM_MOUSEWHEEL {
+        8u32
+    } else if m == WM_PAINT {
+        9u32
+    } else {
+        0u32
+    }
+    GdiEvent { kind, wparam: wp, lparam: lp }
+}
+
+pub fn GdiCanvas.close(move c: GdiCanvas) needs { GdiUiWin32, IconWin32 } {
+    if std.os.target_os() != 2u8 { return }
+    if c.old_bmp != 0u64 && c.mem_dc != 0u64 {
+        let _ = GdiUiWin32.select_object(c.mem_dc, c.old_bmp)
+    }
+    if c.dib_bmp != 0u64 {
+        let _ = IconWin32.delete_object(c.dib_bmp)
+    }
+    if c.mem_dc != 0u64 {
+        let _ = IconWin32.delete_dc(c.mem_dc)
+    }
+    if c.hwnd != 0u64 {
+        let _ = GdiUiWin32.destroy_window(c.hwnd)
+    }
+}

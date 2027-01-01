@@ -1,0 +1,208 @@
+/// Fixed-size recent files ring buffer (`MAX_RECENT = 200`, `< 16 KB` RAM).
+/// Pure Blood, zero FFI — tracks recently created/renamed NTFS FRNs with deduplication,
+/// wrap-around, noise filtering, and compact binary serialization for `recent.bin`.
+namespace index
+
+pub const MAX_RECENT: u64 = 200u64
+pub const RECENT_VERSION: u32 = 1u32
+pub const RECENT_HEADER_BYTES: u64 = 16u64
+pub const RECENT_ENTRY_BYTES: u64 = 17u64 // frn: u64, timestamp_unix: u64, is_dir: u8
+
+@derive(Copy)
+pub struct RecentEntry {
+    pub frn: u64
+    pub timestamp_unix: u64
+    pub is_dir: bool
+}
+
+/// Fixed-capacity ring storing up to `MAX_RECENT` (200) unique FRNs in chronological order.
+/// Internally kept compact `[oldest .. newest]` in `entries` (`<= 200` elements ≈ 4.8 KB),
+/// making dedup, wrap-around, and newest-first `top_recent` trivial, branch-light, and O(200).
+pub struct RecentRing {
+    entries: Vec<RecentEntry>
+}
+
+pub fn RecentRing.new() -> RecentRing {
+    RecentRing {
+        entries: Vec.with_capacity<RecentEntry>(MAX_RECENT)
+    }
+}
+
+pub fn RecentRing.len(r: RecentRing) -> u64 { r.entries.len() }
+pub fn RecentRing.is_empty(r: RecentRing) -> bool { r.entries.len() == 0u64 }
+pub fn RecentRing.clear(mut r: RecentRing) { r.entries.clear() }
+
+/// Records `(frn, timestamp_unix, is_dir)`.
+/// - Ignores `frn == 0`.
+/// - Deduplicates: re-recording an existing FRN moves it to the newest slot with updated fields.
+/// - Wraps around when full (`MAX_RECENT`): evicts the oldest entry.
+pub fn RecentRing.record(mut r: RecentRing, frn: u64, timestamp_unix: u64, is_dir: bool) {
+    if frn == 0u64 { return }
+    let n = r.entries.len()
+    let found: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        if r.entries[i].frn == frn {
+            found = i
+            break
+        }
+        i += 1u64
+    }
+    let rec = RecentEntry { frn, timestamp_unix, is_dir }
+    if found < n {
+        // Shift newer entries down by 1 and place updated entry at newest end.
+        let j = found
+        while j + 1u64 < n {
+            r.entries[j] = r.entries[j + 1u64]
+            j += 1u64
+        }
+        r.entries[n - 1u64] = rec
+        return
+    }
+    if n < MAX_RECENT {
+        r.entries.push(rec)
+    } else {
+        // Ring full: drop oldest entry (index 0), shift left by 1, insert newest at end.
+        let k: u64 = 0u64
+        while k + 1u64 < MAX_RECENT {
+            r.entries[k] = r.entries[k + 1u64]
+            k += 1u64
+        }
+        r.entries[MAX_RECENT - 1u64] = rec
+    }
+}
+
+/// Returns up to `limit` entries ordered newest-first.
+pub fn RecentRing.top_recent(r: RecentRing, limit: u64) -> Vec<RecentEntry> {
+    let n = r.entries.len()
+    let take = if limit < n { limit } else { n }
+    let out: Vec<RecentEntry> = Vec.with_capacity<RecentEntry>(take)
+    let i: u64 = 0u64
+    while i < take {
+        out.push(r.entries[n - 1u64 - i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn ends_with_ci(name: [u8], suffix: [u8]) -> bool {
+    if name.len() < suffix.len() { return false }
+    let off = name.len() - suffix.len()
+    let i: u64 = 0u64
+    while i < suffix.len() {
+        if ascii_lower(name[off + i]) != ascii_lower(suffix[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns true if an entry should be excluded from the Recent Files ring.
+/// Filters out:
+/// - `FLAG_DELETED`, `FLAG_UNRESOLVED`, `FLAG_INTERNAL`, `FLAG_OTHER_USER`
+/// - `TIER_LOW`, `TIER_JUNK`
+/// - Empty names and temp/download suffixes: `.tmp`, `.lock`, `.log`, `.etl`, `.crdownload`, `.part`
+pub fn is_recent_noise(name: [u8], flags: u16) -> bool {
+    if name.len() == 0u64 { return true }
+    let bad_flags = FLAG_DELETED | FLAG_UNRESOLVED | FLAG_INTERNAL | FLAG_OTHER_USER
+    if (flags & bad_flags) != 0u16 { return true }
+    let t = (flags & TIER_MASK) >> TIER_SHIFT
+    if t == TIER_LOW || t == TIER_JUNK { return true }
+    if ends_with_ci(name, ".tmp")
+        || ends_with_ci(name, ".lock")
+        || ends_with_ci(name, ".log")
+        || ends_with_ci(name, ".etl")
+        || ends_with_ci(name, ".crdownload")
+        || ends_with_ci(name, ".part")
+    {
+        return true
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn wr_u32_le_r(mut b: [u8], off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24) & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+priv fn wr_u64_le_r(mut b: [u8], off: u64, v: u64) {
+    wr_u32_le_r(mut b, off, (v & 0xFFFF_FFFFu64).to_u32())
+    wr_u32_le_r(mut b, off + 4u64, ((v >> 32) & 0xFFFF_FFFFu64).to_u32())
+}
+
+@overflow(wrap)
+priv fn rd_u32_le_r(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+@overflow(wrap)
+priv fn rd_u64_le_r(b: [u8], off: u64) -> u64 {
+    rd_u32_le_r(b, off).to_u64() | (rd_u32_le_r(b, off + 4u64).to_u64() << 32)
+}
+
+/// Serializes `RecentRing` to a compact binary payload (`<= 3,416 B`, well under `16 KB`).
+/// Layout: `[0..8] "BSREC001"`, `[8..12] version: u32`, `[12..16] count: u32`,
+/// followed by `count * 17` bytes (`frn: u64`, `timestamp_unix: u64`, `is_dir: u8`).
+pub fn RecentRing.encode(r: RecentRing) -> Vec<u8> {
+    let n = r.entries.len()
+    let total = RECENT_HEADER_BYTES + n * RECENT_ENTRY_BYTES
+    let out: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let buf = out.view_of_mut()
+    buf[0] = 'B'
+    buf[1] = 'S'
+    buf[2] = 'R'
+    buf[3] = 'E'
+    buf[4] = 'C'
+    buf[5] = '0'
+    buf[6] = '0'
+    buf[7] = '1'
+    wr_u32_le_r(mut buf, 8u64, RECENT_VERSION)
+    wr_u32_le_r(mut buf, 12u64, n.to_u32())
+    let i: u64 = 0u64
+    let off = RECENT_HEADER_BYTES
+    while i < n {
+        let e = r.entries[i]
+        wr_u64_le_r(mut buf, off, e.frn)
+        wr_u64_le_r(mut buf, off + 8u64, e.timestamp_unix)
+        buf[off + 16u64] = if e.is_dir { 1u8 } else { 0u8 }
+        off += RECENT_ENTRY_BYTES
+        i += 1u64
+    }
+    out
+}
+
+/// Decodes a `RecentRing` from bytes. Returns an empty `RecentRing` on invalid/truncated data.
+pub fn RecentRing.decode(b: [u8]) -> RecentRing {
+    let r = RecentRing.new()
+    if b.len() < RECENT_HEADER_BYTES { return r }
+    if b[0] != 'B' || b[1] != 'S' || b[2] != 'R' || b[3] != 'E'
+        || b[4] != 'C' || b[5] != '0' || b[6] != '0' || b[7] != '1'
+    {
+        return r
+    }
+    let ver = rd_u32_le_r(b, 8u64)
+    if ver != RECENT_VERSION { return r }
+    let count = rd_u32_le_r(b, 12u64).to_u64()
+    if count > MAX_RECENT { return r }
+    let need = RECENT_HEADER_BYTES + count * RECENT_ENTRY_BYTES
+    if b.len() < need { return r }
+    let i: u64 = 0u64
+    let off = RECENT_HEADER_BYTES
+    while i < count {
+        let frn = rd_u64_le_r(b, off)
+        let ts = rd_u64_le_r(b, off + 8u64)
+        let is_dir = b[off + 16u64] != 0u8
+        r.record(frn, ts, is_dir)
+        off += RECENT_ENTRY_BYTES
+        i += 1u64
+    }
+    r
+}

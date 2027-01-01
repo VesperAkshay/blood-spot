@@ -1,5 +1,5 @@
 /// Strict, bounded binary IPC protocol between the elevated indexer and normal-user UI.
-/// ONLY accepts `Status` and `Search` requests — never open, run, write, or delete.
+/// ONLY accepts `Status`, `Search`, and `Recent` requests — never open, run, write, or delete.
 /// Pure Blood, zero FFI, zero host capabilities.
 namespace ipc
 
@@ -19,11 +19,13 @@ pub const MAX_PATH_BYTES: u32 = 4096u32
 /// Request opcodes (strict allowlist).
 pub const OP_STATUS: u8 = 1u8
 pub const OP_SEARCH: u8 = 2u8
+pub const OP_RECENT: u8 = 3u8
 
 /// Response opcodes.
 pub const RESP_ERROR: u8 = 0u8
 pub const RESP_STATUS: u8 = 1u8
 pub const RESP_SEARCH: u8 = 2u8
+pub const RESP_RECENT: u8 = 3u8
 
 /// Error codes returned in `RESP_ERROR`.
 pub const ERR_BAD_FRAME: u8 = 1u8
@@ -48,6 +50,9 @@ pub enum Request {
     Search {
         limit: u8
         query: str
+    }
+    Recent {
+        limit: u8
     }
 }
 
@@ -78,10 +83,21 @@ pub struct SearchResp {
     pub items: Vec<SearchResultItem>
 }
 
+pub struct RecentItem {
+    pub timestamp_unix: u64
+    pub is_dir: bool
+    pub path: str
+}
+
+pub struct RecentResp {
+    pub items: Vec<RecentItem>
+}
+
 pub enum Response {
     Error { code: u8, message: str }
     Status { info: StatusResp }
     Search { result: SearchResp }
+    Recent { result: RecentResp }
 }
 
 @overflow(wrap)
@@ -166,6 +182,11 @@ pub fn encode_request(req: Request) -> Vec<u8> fails { ProtoError } {
             wr_u16_le(mut out, query.len().to_u16())
             out.push_bytes(query)
         }
+        .Recent { limit } => {
+            let lim = if limit == 0u8 || limit > MAX_RESULTS { MAX_RESULTS } else { limit }
+            out.push(OP_RECENT)
+            out.push(lim)
+        }
     }
     finalize_frame(move out, MAX_REQ_BYTES)?
 }
@@ -195,6 +216,13 @@ pub fn decode_request_payload(p: [u8]) -> Request fails { ProtoError } {
             std.Malformed { .. } => fail ProtoError.BadUtf8
         }
         return .Search { limit: clamped_limit, query: q_str }
+    }
+    if op == OP_RECENT {
+        if p.len() < 5u64 { fail ProtoError.Truncated }
+        if p.len() != 5u64 { fail ProtoError.TrailingBytes }
+        let raw_limit = p[4]
+        let clamped_limit = if raw_limit == 0u8 || raw_limit > MAX_RESULTS { MAX_RESULTS } else { raw_limit }
+        return .Recent { limit: clamped_limit }
     }
     fail ProtoError.BadOpcode { op }
 }
@@ -278,6 +306,41 @@ pub fn encode_search_resp(r: SearchResp) -> Vec<u8> {
     out
 }
 
+pub fn encode_recent_resp(r: RecentResp) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    wr_u32_le(mut out, 0u32)
+    out.push(MAGIC_0)
+    out.push(MAGIC_1)
+    out.push(PROTO_VERSION)
+    out.push(RESP_RECENT)
+    let cap_items = if r.items.len() > MAX_RESULTS.to_u64() { MAX_RESULTS.to_u64() } else { r.items.len() }
+    let count_off = out.len()
+    out.push(0u8)
+    let emitted: u8 = 0u8
+    let i: u64 = 0u64
+    while i < cap_items {
+        let item = r.items[i]
+        let plen = item.path.len()
+        if plen > MAX_PATH_BYTES.to_u64() {
+            i += 1u64
+            continue
+        }
+        // Keep response strictly within MAX_RESP_BYTES (excluding 4-byte length prefix).
+        if (out.len() - 4u64) + 11u64 + plen > MAX_RESP_BYTES.to_u64() {
+            break
+        }
+        wr_u64_le(mut out, item.timestamp_unix)
+        out.push(if item.is_dir { 1u8 } else { 0u8 })
+        wr_u16_le(mut out, plen.to_u16())
+        out.push_bytes(item.path)
+        emitted += 1u8
+        i += 1u64
+    }
+    out[count_off] = emitted
+    put_u32_le(mut out, 0u64, (out.len() - 4u64).to_u32())
+    out
+}
+
 /// Decodes a response payload (WITHOUT the 4-byte length prefix).
 pub fn decode_response_payload(p: [u8]) -> Response fails { ProtoError } {
     if p.len() < 4u64 { fail ProtoError.Truncated }
@@ -336,6 +399,30 @@ pub fn decode_response_payload(p: [u8]) -> Response fails { ProtoError } {
         if off != p.len() { fail ProtoError.TrailingBytes }
         return .Search {
             result: SearchResp { total_matches, search_us, items }
+        }
+    }
+    if op == RESP_RECENT {
+        if p.len() < 5u64 { fail ProtoError.Truncated }
+        let count = p[4]
+        if count > MAX_RESULTS { fail ProtoError.Oversized }
+        let items: Vec<RecentItem> = Vec.with_capacity<RecentItem>(count.to_u64())
+        let off: u64 = 5u64
+        let i: u8 = 0u8
+        while i < count {
+            if off + 11u64 > p.len() { fail ProtoError.Truncated }
+            let timestamp_unix = rd_u64_le(p, off)
+            let is_dir = p[off + 8u64] != 0u8
+            let plen = rd_u16_le(p, off + 9u64).to_u64()
+            if plen > MAX_PATH_BYTES.to_u64() { fail ProtoError.Oversized }
+            if off + 11u64 + plen > p.len() { fail ProtoError.Truncated }
+            let path = std.text.from_utf8_lossy(p[(off + 11u64)..(off + 11u64 + plen)])
+            items.push(RecentItem { timestamp_unix, is_dir, path })
+            off += 11u64 + plen
+            i += 1u8
+        }
+        if off != p.len() { fail ProtoError.TrailingBytes }
+        return .Recent {
+            result: RecentResp { items }
         }
     }
     fail ProtoError.BadOpcode { op }
