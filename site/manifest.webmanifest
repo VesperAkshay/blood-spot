@@ -1,5 +1,5 @@
 {
-  "name": "Blood Spot — Fast, local file search for Windows",
+  "name": "Blood Spot",
   "short_name": "Blood Spot",
   "description": "Find files, folders and apps on Windows 10 and 11 with Alt + Space using a read-only NTFS index.",
   "start_url": "/",
