@@ -33,12 +33,24 @@ toggle.addEventListener('click', () => {
 let diveFrame;
 function followDive() {
   const t = impact.currentTime;
-  const progress = Math.max(0, Math.min(1, (t - 1.83) / .98));
-  const zoom = progress ** 3;
+  // Start expanding early enough that the 4:3 video's flat edges stay off-screen
+  // before the spreading blood pool touches them.
+  const progress = Math.max(0, Math.min(1, (t - 1.62) / .92));
+  const zoom = progress * progress * (3 - 2 * progress);
   const cover = Math.max(innerWidth / impact.clientWidth, innerHeight / impact.clientHeight);
-  impact.style.transform = `translate(-50%, -50%) scale(${1 + zoom * (cover * 1.6 - 1)})`;
+  const scale = 1 + zoom * (cover * 1.42 - 1);
+  impact.style.transform = `translate(-50%, -50%) scale(${scale})`;
   impact.style.opacity = Math.min(1, t / .14);
-  const reveal = Math.max(0, Math.min(1, (t - 2.65) / .34));
+  if (t > 1.75) {
+    // Relax the radial vignette as the blood fills the viewport so no dark edges linger.
+    const open = Math.max(0, Math.min(1, (t - 1.75) / .55));
+    const inner = (58 + open * 42).toFixed(1);
+    const outer = (99 + open * 45).toFixed(1);
+    const mask = `radial-gradient(ellipse closest-side at 50% 50%, black ${inner}%, transparent ${outer}%)`;
+    impact.style.webkitMaskImage = mask;
+    impact.style.maskImage = mask;
+  }
+  const reveal = Math.max(0, Math.min(1, (t - 2.48) / .38));
   intro.style.opacity = 1 - reveal * reveal * (3 - 2 * reveal);
   diveFrame = requestAnimationFrame(followDive);
 }
@@ -53,6 +65,8 @@ function finishIntro() {
   intro.style.removeProperty('opacity');
   impact.style.removeProperty('transform');
   impact.style.removeProperty('opacity');
+  impact.style.removeProperty('mask-image');
+  impact.style.removeProperty('webkit-mask-image');
   syncMascot();
 }
 
