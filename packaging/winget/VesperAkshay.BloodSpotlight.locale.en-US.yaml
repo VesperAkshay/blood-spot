@@ -16,9 +16,10 @@ ShortDescription: Native Windows floating file search bar with split-privilege N
 Description: |-
   Blood Spotlight is a native Windows 10/11 (x64) floating file search bar written from scratch in pinned Blood 0.0.28 with zero external dependencies.
 
-  It features its own read-only NTFS MFT scanner and live USN Change Journal indexer, a verified BSIDX001 disk cache for fast warm startup, and a lightweight native Win32 GDI UI (1.24 MB hidden idle PrivateWS, 0 GPU DLLs). The elevated indexer serves only bounded, read-only queries over a user-SID-only named pipe, while the floating search bar never runs elevated.
+  It features its own read-only NTFS MFT scanner and live USN Change Journal indexer, a verified BSIDX001 v2 disk cache, multi-term/filter/typo-tolerant search, recent files on empty bar, learned frecency ranking, and a lightweight native Win32 GDI UI (1.25-1.95 MB hidden idle PrivateWS, 54.7 MB combined with the indexer, 0 GPU DLLs). The elevated indexer serves only bounded, read-only queries (Status, Search, Recent) over a user-SID-only named pipe, while the floating search bar never runs elevated.
 
   Local NTFS drives only (C: by default). Binaries are currently unsigned; verify downloads against SHA256SUMS.txt on GitHub Releases.
+Moniker: blood-spotlight
 Tags:
   - file-search
   - ntfs

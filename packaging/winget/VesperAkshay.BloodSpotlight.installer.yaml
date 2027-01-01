@@ -1,5 +1,4 @@
-# Template for submitting to microsoft/winget-pkgs after publishing the v0.2.0 GitHub Release.
-# Replace InstallerSha256 (and ReleaseDate / PackageVersion if needed) with the exact value from SHA256SUMS.txt.
+# Created for submission to microsoft/winget-pkgs (manifests/v/VesperAkshay/BloodSpotlight/0.2.0/)
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: VesperAkshay.BloodSpotlight
@@ -15,10 +14,11 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 ProductCode: '{B7D0C5A2-6F91-4E5B-9A4C-2B8F0D1E7C31}_is1'
-ReleaseDate: '2026-12-31'
+ReleaseDate: 2027-01-01
+ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.0/BloodSpotlight-Setup-v0.2.0-win-x64.exe
-    InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+    InstallerSha256: B1A0557EE7876453953C0E3472A759989259F294431643CF1000E7C3926ABE85
 ManifestType: installer
 ManifestVersion: 1.9.0
