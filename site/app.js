@@ -29,6 +29,7 @@ toggle.addEventListener('click', () => {
 });
 
 // Use the video clock so the camera and reveal stay in sync even on slow loads.
+// Keep the obsidian overlay opaque while buffering so the hero never flashes underneath.
 let diveFrame;
 function followDive() {
   const t = impact.currentTime;
@@ -36,12 +37,14 @@ function followDive() {
   const zoom = progress ** 3;
   const cover = Math.max(innerWidth / impact.clientWidth, innerHeight / impact.clientHeight);
   impact.style.transform = `translate(-50%, -50%) scale(${1 + zoom * (cover * 1.6 - 1)})`;
+  impact.style.opacity = Math.min(1, t / .14);
   const reveal = Math.max(0, Math.min(1, (t - 2.65) / .34));
-  intro.style.opacity = Math.min(1, t / .14) * (1 - reveal * reveal * (3 - 2 * reveal));
+  intro.style.opacity = 1 - reveal * reveal * (3 - 2 * reveal);
   diveFrame = requestAnimationFrame(followDive);
 }
 
 function finishIntro() {
+  document.documentElement.classList.remove('intro-pending');
   if (!intro.open) return;
   clearTimeout(timeout);
   cancelAnimationFrame(diveFrame);
@@ -49,12 +52,19 @@ function finishIntro() {
   intro.close();
   intro.style.removeProperty('opacity');
   impact.style.removeProperty('transform');
+  impact.style.removeProperty('opacity');
   syncMascot();
 }
 
 function playIntro() {
-  if (motion.matches || !intro.showModal || intro.open) return;
+  if (motion.matches || !intro.showModal || intro.open) {
+    document.documentElement.classList.remove('intro-pending');
+    return;
+  }
+  impact.preload = 'auto';
+  impact.style.opacity = '0';
   intro.showModal();
+  document.documentElement.classList.remove('intro-pending');
   syncMascot();
   timeout = setTimeout(finishIntro, 4800);
   followDive();
@@ -73,6 +83,10 @@ intro.addEventListener('keydown', event => {
 intro.addEventListener('cancel', event => { event.preventDefault(); finishIntro(); });
 impact.addEventListener('ended', finishIntro);
 impact.addEventListener('error', finishIntro);
+impact.addEventListener('playing', () => {
+  clearTimeout(timeout);
+  timeout = setTimeout(finishIntro, 4200);
+}, { once: true });
 motion.addEventListener('change', () => {
   if (motion.matches) finishIntro();
   syncMascot();
@@ -82,12 +96,13 @@ document.addEventListener('visibilitychange', () => {
   syncMascot();
 });
 
-let firstVisit = !location.hash && !document.hidden;
-try {
-  firstVisit = firstVisit && !sessionStorage.getItem('spot-intro');
-  sessionStorage.setItem('spot-intro', 'seen');
-} catch { /* Some file:// policies disable storage. */ }
-if (firstVisit) playIntro();
+const firstVisit = document.documentElement.classList.contains('intro-pending');
+if (firstVisit) {
+  try { sessionStorage.setItem('spot-intro', 'seen'); } catch { /* Some file:// policies disable storage. */ }
+  playIntro();
+} else {
+  document.documentElement.classList.remove('intro-pending');
+}
 new IntersectionObserver(([entry]) => {
   inView = entry.isIntersecting;
   syncMascot();

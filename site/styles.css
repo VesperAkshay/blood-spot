@@ -119,6 +119,18 @@ code {
   background: var(--bg);
   color: var(--ink);
 }
+html.intro-pending,
+html.intro-pending body {
+  overflow: hidden;
+  background: var(--bg);
+}
+html.intro-pending body > :not(#intro-overlay) {
+  visibility: hidden;
+}
+html.intro-pending .intro-overlay {
+  display: block;
+  z-index: 9999;
+}
 body:has(.intro-overlay[open]) { overflow: hidden; }
 .intro-overlay::backdrop { background: transparent; }
 #impact {
