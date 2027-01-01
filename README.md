@@ -21,60 +21,50 @@
 > - **Unsigned binaries & SmartScreen:** Releases are currently unsigned, so Windows SmartScreen may warn on first run. Verify your download against `SHA256SUMS.txt` attached to each GitHub Release.
 > - **Local NTFS only:** Indexes local NTFS drives (`C:` by default). No ReFS, FAT/exFAT, or network shares.
 
+**Contents:** [Highlights](#highlights) · [Benchmarks](#benchmarks) · [Query Engine](#query-engine--ranking) · [Recent & Frecency](#recent-files--learned-frecency) · [Architecture](#architecture--security) · [Startup Lifecycle](#startup--usn-lifecycle) · [Install](#install--auto-start-windows-admin) · [Controls & Config](#controls--configuration) · [Build & Test](#build-from-source--testing) · [Troubleshooting](#troubleshooting--faq) · [Roadmap](#known-limitations--roadmap)
+
 ---
 
 ## Highlights
 
 - **Own NTFS engine:** Direct read-only `FSCTL_ENUM_USN_DATA` initial scan + live `FSCTL_READ_USN_JOURNAL` updates (`0.00%` idle CPU, zero dropped events in a 50,000-file create/delete stress test).
-- **Instant warm startup:** Verified on-disk cache (`BSIDX001`) loads **1.75M entries in `55 ms`** (`144 ms` wall-clock to `READY`) with USN delta replay — **57× faster** than cold scan.
-- **Sub-10 ms SIMD search:** Case-insensitive 32-byte SIMD scan (`std.simd.u8x32`) directly over one contiguous UTF-8 buffer — **zero lowercase copy**, **`44.2 B/entry`**.
-- **Native Win32 GDI UI (zero external deps):** `0.61 MB` binary, **`1.24 MB` hidden idle `PrivateWS`**, **`0` GPU DLLs**, and **`24` loaded modules** — `pkg/ui` and D3D12 are completely removed.
-- **Real Windows icons, off the UI thread:** Native Win32 `SHGetFileInfoW` icons cached cleanly with full text editing (`Space`, `Backspace`, `Ctrl+A`, `Ctrl+V`, `Ctrl+Backspace`, caret navigation, and IME support).
-- **`ferric.tech` design language:** Sharp `0px` foundry geometry, `IRN` (Iron dark, default) and `PPR` (Paper light) themes, dynamic window height, single-line middle-ellipsized paths, and `Alt+1..9` direct launch.
-- **Split-privilege security:** Elevated indexer accepts **only** `Status` and `Search` over a user-SID-only named pipe; opening and revealing files always run in the **non-elevated UI** via `ShellExecuteW` / `SHOpenFolderAndSelectItems`.
+- **Compact verified cache (`BSIDX001 v2`):** `index.bin` is **`51.4 MB`** with `index_junk=false` (`1.36M` entries) — down from `78.0 MB` (`1.75M` full `v0.1.0` baseline, which loaded in **`55 ms`** / `144 ms` wall-clock to `READY`).
+- **Incremental SIMD search:** Case-insensitive 32-byte SIMD scan (`std.simd.u8x32`) directly over one contiguous UTF-8 buffer (**zero lowercase copy**, `44.2 B/entry`), narrowed by a 50,000-entry `SearchCache` (`0.19 ms` on `explo`).
+- **Native Win32 GDI UI (zero external deps):** **`0.64 MB`** `spotlight.exe`, **`1.25–1.95 MB`** hidden idle `PrivateWS`, **`0` GPU DLLs**, and **`24` loaded modules** — `pkg/ui` and D3D12 are completely removed.
+- **Everything-grade query grammar:** Multi-term AND, `!exclude`, `"quoted phrase"`, `ext:` / `*.pdf`, `folder:` / `file:`, `path:` / `\`, `case:`, `-400` noise extension penalty, Unicode case-folding, and Damerau-Levenshtein typo tolerance (`chrme` → `chrome.exe`).
+- **Recent files & learned frecency:** Empty bar shows recently touched files (`RecentRing`, `BSREC001`, `OP_RECENT = 3`), while `%APPDATA%\BloodSpotlight\history.tsv` learns what you open (`+450` exact-query affinity).
+- **Real Windows icons & full editing:** Native Win32 `SHGetFileInfoW` icons cached off the UI thread (60-slot LRU), full text editing (`Space`, `Backspace`, `Ctrl+A`, `Ctrl+V`, `Ctrl+Backspace`, caret navigation, IME), and `ferric.tech` `IRN`/`PPR` themes.
+- **Split-privilege security:** Elevated indexer accepts **only** `Status (1)`, `Search (2)`, and `Recent (3)` over a user-SID-only named pipe; opening and revealing files always run in the **non-elevated UI** via `ShellExecuteW` / `SHOpenFolderAndSelectItems`.
 
 ---
 
 ## Benchmarks
 
-All numbers measured live on **Windows 11 (`10.0.26300`)**, local NTFS `C:\` with **`1,750,470` entries** (`1,327,507` files, `422,963` directories).
+All numbers measured live on **Windows 11 (`10.0.26300`)**, local NTFS `C:\`. Current `v0.2.0` default (`index_junk=false`) indexes **`1,362,441` entries** (`1,147,376` files, `215,065` directories). Earlier `v0.1.0` full-corpus baselines (`index_junk=true`, **`1,750,470` entries**) are explicitly labeled below.
 
 <p align="center">
-  <img src="assets/benchmarks.svg" alt="Blood Spotlight v0.2.0 measured benchmarks" width="100%"/>
+  <img src="assets/benchmarks.svg" alt="Fig. 2 — Empirical Memory Footprint and Incremental Query Decay" width="100%"/>
 </p>
 
 ### Memory Footprint (`PrivateWS` — matches Task Manager)
 
-Current verified `v0.2.0` footprint with the native Win32 GDI UI (**zero GPU DLLs**, **`24` loaded modules**, **`0.64 MB`** `spotlight.exe`) and `index_junk=false` (`1,362,441` searchable entries, `51.4 MB` `CACHE_VERSION=2`):
-
 | Process / State | `PrivateWS` | Idle CPU | Notes |
 | --- | ---: | ---: | --- |
-| `indexer.exe` (`index_junk=false`, `1.36M` entries) | **`52.8 MB`** | **`0.00%`** | `51.4 MB` index (`WS=58.1 MB`), live USN |
-| `spotlight.exe` (hidden, idle) | **`1.25–1.95 MB`** | **`0.00%`** | Native Win32 GDI (`0` GPU DLLs, `24` modules) |
-| **Combined idle (hidden, `v0.2.0`)** | **`54.7 MB`** | **`0.00%`** | **6.7× lighter than baseline (-85.2%)** |
+| `indexer.exe` (`v0.2.0`, `index_junk=false`, `1.36M` entries) | **`52.8 MB`** | **`0.00%`** | `51.4 MB` v2 index (`WS=58.1 MB`), live USN |
+| `spotlight.exe` (`v0.2.0`, hidden, idle) | **`1.25–1.95 MB`** | **`0.00%`** | Native Win32 GDI (`0` GPU DLLs, `24` modules, `0.64 MB` exe) |
+| **Combined idle (hidden, `v0.2.0`)** | **`54.7 MB`** | **`0.00%`** | **6.7× lighter than baseline (−85.2%)** |
 | `spotlight.exe` (visible, 9 rows + real icons, `IRN`) | `5.9 MB` | — | Native Win32 GDI |
 | `spotlight.exe` (visible, 9 rows + real icons, `PPR`) | `5.2 MB` | — | Native Win32 GDI |
-| *Previous `v0.1.0` (`pkg/ui` D3D12 + `TIER_JUNK`)* | *`168.7 MB`* | — | — |
-| *Baseline: Everything + Flow Launcher* | *`369.0 MB`* | — | — |
+| *Previous `v0.1.0` (`pkg/ui` D3D12 + `TIER_JUNK`, `1.75M`)* | *`168.7 MB`* | — | `indexer.exe` `75.6 MB` + UI `93.1–96.8 MB` |
+| *Baseline: Everything + Flow Launcher* | *`369.0 MB`* | — | Measured on same PC |
 
-Index breakdown inside `indexer.exe` (48-bit MFT binary search, no `FrnMap` hash table):
-- `names` buffer: `40.2 MB` (`24.2 B/entry`, single UTF-8 buffer, no lowercase copy)
-- `entries` table: `19.9 MB` (`12.0 B/entry`: `parent_idx`, `name_off`, `name_len`, `flags`)
-- `frns` array: `13.2 MB` (`8.0 B/entry`)
-- **Total index:** **`74.3 MB`** (`44.2 B/entry`, `58.4 B/file`)
+Index breakdown (48-bit MFT binary search, no `FrnMap` hash table):
+- **`v0.1.0` full corpus (`1,750,470` entries, `index_junk=true`):** `names` `40.2 MB` (`24.2 B/entry`, single UTF-8 buffer) + `entries` `19.9 MB` (`12.0 B/entry`) + `frns` `13.2 MB` (`8.0 B/entry`) = **`74.3 MB`** (`44.2 B/entry`, `58.4 B/file`; `index.bin` `78.0 MB`).
+- **`v0.2.0` default (`1,362,441` entries, `index_junk=false`):** Drops `TIER_JUNK` while keeping `TIER_WINSXS_EXE` → `index.bin` **`51.4 MB`** (`53,905,205 B`).
 
-### Startup Time (Cold vs Warm Cache — `v0.1.0` benchmark)
+> **Long-uptime honesty note:** `spotlight.exe` starts at `1.25–1.95 MB` `PrivateWS` (`121` handles). In one 2.5-hour live check we observed `11.31 MB` / `679` handles (tracked for handle-leak auditing in `v0.2.1` / `v0.3.0`).
 
-| Phase | Cold (no cache) | Warm (verified cache) |
-| --- | ---: | ---: |
-| Pipe ready (`Status(ready=false)`) | `< 5 ms` | `< 5 ms` |
-| Cache load + 64-bit checksum verify | `CACHE_MISS` | **`55 ms`** |
-| USN journal delta replay | `0 ms` (`20` events) | **`0 ms`** (`0` events) |
-| Cache save (`78.0 MB`, atomic replace) | `56–72 ms` | — |
-| **Wall-clock to `READY`** | `8,216 ms` (`5,741 ms` warm MFT) | **`144 ms`** (**57× faster**) |
-| Peak RAM during load (`PeakWS`) | `94.0 MB` | **`80.3 MB`** (streaming 1 MiB chunks) |
-
-### `v0.2.0` Query Benchmarks (Incremental, Multi-Term, Filters, Typo Tolerance)
+### `v0.2.0` Live Query Benchmarks
 
 Measured live against `indexer.exe` (`PID 1496`, `1,362,441` entries, `index_junk=false`, `51.4 MB` `CACHE_VERSION=2`):
 
@@ -87,8 +77,10 @@ Measured live against `indexer.exe` (`PID 1496`, `1,362,441` entries, `index_jun
 | `ext:pdf resume` (filter + AND) | `67` | **`5.06 ms`** | `Resume.pdf` |
 | `folder:downloads` (kind filter) | `21` | **`4.15 ms`** | `.grok\downloads` |
 | `chrme` (typo fallback) | `5` | `34.39 ms` | `chrome.exe` |
+| `a` (worst-case 1-char scan) | `702,366` | `39.18 ms` | `Antigravity.lnk` |
+| `OP_RECENT` (empty bar) | `1` (fresh install) | `5.21 ms` RTT | Filtered cache-free recents |
 
-### Search Latency (Before vs After $O(T^2)$ Tail Fix)
+### Search Latency — Before vs After `O(T²)` Tail-Dedup Fix (`v0.1.0`, `1.75M` entries)
 
 | Query | Matches | Before (`server_search`) | **After (`server_search`)** | Pipe RTT | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -99,51 +91,104 @@ Measured live against `indexer.exe` (`PID 1496`, `1,362,441` entries, `index_jun
 | `exe` | `13,942` | `85.9 ms` | **`8.28 ms`** | `20.4 ms` | **~10×** |
 | `a` | `932,751` | `134.3 ms` | **`34.27–34.90 ms`** | `38.7 ms` | **~4×** |
 
-### Live Stress Test (50,000 Files)
+---
 
-- Created & deleted **50,000 files** (50 subdirs × 1,000 files) while `indexer.exe` watched live USN events.
-- Ingested `150,215` events, triggered 1 compaction in **`50 ms`** (`dead_bytes: 835,194 → 0`, `deleted: 50,064 → 0`).
-- Diff against a fresh NTFS scan of `1,743,507` paths: **`only in live: 0`, `only in fresh: 0`, `stress remnants: 0`**.
+## Query Engine & Ranking
+
+<p align="center">
+  <img src="assets/query-engine.svg" alt="Fig. 3 — Multi-Term Query Pipeline and Frecency Ranking Model" width="100%"/>
+</p>
+
+Implemented in pure Blood (`index/query.blood` + `index/search.blood`):
+
+| Syntax | Example | Behavior |
+| --- | --- | --- |
+| Multi-term AND | `windows explorer` | All whitespace-separated tokens must match |
+| Exclude / Negate | `chrome !dll !browser` | Drops entries matching negated tokens (or `!"foo bar"`) |
+| Quoted phrase | `"visual studio"` | Literal substring match including spaces |
+| Extension filter | `ext:pdf resume` or `*.pdf` | Suffix filter (also supports `!ext:dll` / `!*.dll`) |
+| Kind filter | `folder:downloads` / `file:report` | Restricts results to directories or files only |
+| Path match | `path:downloads` or `src\main` | Lazy full-path substring check against candidates |
+| Case-sensitive | `case:ReadMe` | Overrides default case-insensitive matching |
+| Noise penalty | *(automatic)* | `−400` score on `.dll`, `.pyd`, `.sys`, `.browser`, `.mui`, `.cat`, `.pak`, `.dat`, `.etl` unless requested |
+| Unicode fold | `café` ↔ `CAFÉ` | Non-ASCII fallback keeping ASCII `u8x32` SIMD fast path untouched |
+| Typo tolerance | `chrme` → `chrome.exe` | Damerau-Levenshtein (`d ≤ 1` for len 3–5, `d ≤ 2` for len ≥ 6) over `TIER_HOT_APP` / `TIER_PROG` only when normal hits `< 5` |
+
+---
+
+## Recent Files & Learned Frecency
+
+- **Empty-bar `RECENT` view:** `indexer.exe` tracks the last **`200`** unique created/renamed FRNs inside `RecentRing` (`index/recent.blood`, `< 5 KB` RAM), persisted atomically to `C:\ProgramData\BloodSpotlight\recent.bin` (`BSREC001`, `16 B` header + `17 B/entry`). The UI fetches up to 20 entries over read-only **`OP_RECENT = 3`**, displays a crisp `RECENT` patina header with relative ages, and filters out Blood Spotlight's own `C:\ProgramData\BloodSpotlight\` cache files.
+- **Learned ranking (`spotlight/history.blood`):** When `learn_history=true` (default), launches are stored in `%APPDATA%\BloodSpotlight\history.tsv` (500-entry LRU). Scores combine recency decay (**`+280`** ≤ 1 day, **`+180`** ≤ 7 days, **`+90`** ≤ 30 days, **`+30`** older) with a **`+450` exact-query affinity** boost so items you frequently pick jump straight to `#1`.
 
 ---
 
 ## Architecture & Security
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="Blood Spotlight split-privilege architecture" width="100%"/>
+  <img src="assets/architecture.svg" alt="Fig. 1 — Split-Privilege NTFS Indexing and IPC Model" width="100%"/>
+</p>
+
+<p align="center">
+  <img src="assets/security-boundary.svg" alt="Fig. 5 — Security Boundary, Pipe Allowlist and Cache Integrity" width="100%"/>
 </p>
 
 - **Read-only on NTFS:** `indexer.exe` opens `\\.\C:` with `GENERIC_READ` only — never modifies or deletes files.
-- **Hardened named pipe (`\\.\pipe\BloodSpotlight.Index.v1`):**
-  - Protected DACL restricted strictly to your user SID: `D:P(A;;GA;;;<USER_SID>)`.
-  - `PIPE_REJECT_REMOTE_CLIENTS` + `FILE_FLAG_FIRST_PIPE_INSTANCE` (blocks squatting & remote clients).
-  - Client verifies server PID is both **elevated** and running under the **same user SID** before sending queries.
-- **Strict IPC allowlist:** Bounded binary protocol (`ipc/proto.blood`) accepts **only** `Status` (`1`) and `Search` (`2`). Maximum request `1,024 B`, query `256 B`, results `20`, response `64 KiB`. Unknown opcodes, bad magic/version, invalid UTF-8, oversized frames, and truncated reads never crash or hang the server.
+- **Hardened named pipe (`\\.\pipe\BloodSpotlight.Index.v1`):** Protected DACL restricted strictly to your user SID (`D:P(A;;GA;;;<USER_SID>)`), `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE`. The UI verifies the server PID is both **elevated** and running under the **same user SID** before sending queries.
+- **Strict IPC allowlist (`ipc/proto.blood`):** Bounded binary protocol accepts **only** **`Status (1)`**, **`Search (2)`**, and **`Recent (3)`**. Opcodes `4..255` return `ERR_BAD_OPCODE`. Caps: `1,024 B` request, `256 B` query, `20` results, `64 KiB` response.
 - **Safe shell execution:** `Enter` (`ShellExecuteW`) and `Ctrl+Enter` (`ILCreateFromPathW` + `SHOpenFolderAndSelectItems`) execute exclusively inside the **non-elevated** UI process with raw UTF-16 paths — never builds command strings. Safe for spaces, `&`, `"`, `%`, and Unicode.
-- **Privacy filter:** `show_other_users=false` by default filters other users' profile folders (e.g. `C:\Users\proof`, `C:\Users\CodexSandboxOffline`, `C:\Windows\ServiceProfiles`) **inside the indexer**, while keeping shared `C:\Users\Public` visible.
-- **Tamper-resistant disk cache:** `C:\ProgramData\BloodSpotlight\index.bin` uses atomic `MoveFileExW` replacement and explicit-only ACLs (`SYSTEM` & `Administrators`: Full; `Users`: Read & Execute only). On startup, it validates magic (`BSIDX001`), version, drive, mode, **volume serial**, root FRN, user profile, **USN Journal ID**, USN cursor bounds (`first_usn ≤ saved_usn ≤ next_usn`), ascending 48-bit MFT order, entry bounds, and a **64-bit checksum**. Any mismatch (verified by flipping 1 byte) logs the exact reason and falls back to a full scan.
+- **Privacy filter:** `show_other_users=false` by default filters other users' profiles (e.g. `C:\Users\proof`, `C:\Users\CodexSandboxOffline`, `C:\Windows\ServiceProfiles`) **inside the indexer**, while keeping shared `C:\Users\Public` visible.
+- **Explicit disk ACLs (`/inheritance:r`):** Both `C:\Program Files\BloodSpotlight` and `C:\ProgramData\BloodSpotlight` grant `SYSTEM` & `Administrators`: Full and `BUILTIN\Users`: Read & Execute only (inherited `Users` write and `CREATOR OWNER` ACEs are stripped).
 - **Single FFI boundary:** All Win32 bindings live inside `win32/` (`allow_ffi: true`); `index/` and `ipc/` are pure Blood with zero FFI and zero host capabilities.
 - **Dev flag guard:** `--stop-file` is ignored unless `--dev` is explicitly passed.
 
 ---
 
+## Startup & USN Lifecycle
+
+<p align="center">
+  <img src="assets/startup-lifecycle.svg" alt="Fig. 4 — Cold Scan, Verified Cache (BSIDX001 v2) and Live USN Lifecycle" width="100%"/>
+</p>
+
+| Phase | Cold (no cache) | Warm (verified cache) |
+| --- | ---: | ---: |
+| Pipe ready (`Status(ready=false)`) | `< 5 ms` | `< 5 ms` |
+| Cache load + 64-bit checksum verify (`v0.1.0` `78.0 MB` cache) | `CACHE_MISS` | **`55 ms`** |
+| USN journal delta replay | `0 ms` (`20` events) | **`0 ms`** (`0` events) |
+| Cache save (atomic `tmp → MoveFileExW`, `1 MiB` chunks) | `56–72 ms` | — |
+| **Wall-clock to `READY` (`v0.1.0` benchmark)** | `8,216 ms` (`5,741 ms` warm MFT) | **`144 ms`** (**57× faster**) |
+| Peak RAM during load (`PeakWS`) | `94.0 MB` | **`80.3 MB`** |
+
+> **Honesty note:** The `v0.2.0` first cold scan + save + `READY` (`index_junk=false`, `51.4 MB` v2 cache) measured `13,908 ms` under post-install I/O contention; warm v2 cache load has not yet been re-benchmarked separately (expected ≤ `55 ms` since the file is 34% smaller).
+
+- **BSIDX001 v2 validation (`104 B` header):** Verifies magic (`BSIDX001`), `CACHE_VERSION = 2`, drive, lookup mode, **`index_junk` flag**, volume serial, root FRN, user profile, USN Journal ID, cursor bounds (`first_usn ≤ saved_usn ≤ next_usn`), ascending 48-bit MFT order, entry bounds, and a 64-bit checksum. Flipping 1 byte immediately triggers `CACHE_MISS` and falls back to a full scan.
+- **50,000-file live stress test:** Created & deleted 50,000 files (50 subdirs × 1,000 files) while `indexer.exe` watched live USN events (`150,215` events, 1 compaction in **`50 ms`**, `dead_bytes: 835,194 → 0`, `deleted: 50,064 → 0`). Diff against a fresh scan of `1,743,507` paths: **`0` diffs, `0` remnants**.
+
+---
+
 ## Install & Auto-Start (Windows Admin)
 
-### One-Click Installer (Recommended for `v0.2.0+`)
+### One-Click Installer (Recommended — `v0.2.0`)
 
-Download `BloodSpotlight-Setup-<tag>-win-x64.exe` from [GitHub Releases](https://github.com/VesperAkshay/blood-spot/releases). The Inno Setup wizard explains permissions upfront, lets you choose your default theme (`Iron` or `Paper`) and logon auto-start, locks down explicit-only ACLs (`SYSTEM` & `Administrators`: Full; `Users`: RX) on `C:\Program Files\BloodSpotlight` and `C:\ProgramData\BloodSpotlight`, and registers both per-user `Priority=4` scheduled tasks.
+Download from [GitHub Releases (`v0.2.0`)](https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0):
+- **`BloodSpotlight-Setup-v0.2.0-win-x64.exe`** (**`2.43 MB`**) — Inno Setup 6 wizard explaining permissions upfront, theme choice (`Iron` / `Paper`), logon auto-start, explicit ACL lock-down, and `Priority=4` per-user scheduled tasks.
+- **`BloodSpotlight-v0.2.0-win-x64.zip`** (**`785 KB`**) — Portable binaries (`indexer.exe`, `spotlight.exe`, `pipe_cli.exe`).
+- **`SHA256SUMS.txt`** — Verify checksums before running unsigned binaries:
+  ```powershell
+  Get-FileHash .\BloodSpotlight-Setup-v0.2.0-win-x64.exe -Algorithm SHA256
+  ```
 
-*`winget` manifest templates are included in [`packaging/winget/`](packaging/winget/) for submission after publishing `v0.2.0`.*
+*`winget` manifest templates (`1.9.0` schema) are ready in [`packaging/winget/`](packaging/winget/), not yet submitted to `microsoft/winget-pkgs`.*
 
 ### Portable Zip / PowerShell Installer
-
-Installs to `C:\Program Files\BloodSpotlight\` (explicit ACL: `Users` Read & Execute only; `Admins/SYSTEM` Full), locks down `C:\ProgramData\BloodSpotlight`, and registers two `Priority=4` logon tasks strictly for your specified account:
-- `BloodSpotlight-Indexer` (`RunLevel=Highest`, `Delay=0s`)
-- `BloodSpotlight-UI` (`RunLevel=Limited`, `Delay=1s`, `--start-hidden`)
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$env:USERNAME" -Drive C
 ```
+
+Registers two per-user `Priority=4` logon tasks strictly for `-TargetUser`:
+- `BloodSpotlight-Indexer` (`RunLevel=Highest`, `Delay=0s`)
+- `BloodSpotlight-UI` (`RunLevel=Limited`, `Delay=1s`, `--start-hidden`)
 
 ### Uninstall (Windows Admin)
 
@@ -155,30 +200,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\BloodSpotl
 
 Pass `-RemoveConfig` to also remove `%APPDATA%\BloodSpotlight\config.txt`.
 
-> **Note:** Release binaries are currently unsigned (`v0.1.0` portable zip: `1.34 MB`). Windows SmartScreen may prompt on first run; verify downloads against `SHA256SUMS.txt` attached to each release.
-
 ---
 
-## Controls
+## Controls & Configuration
 
-| Action | Shortcut |
-| --- | --- |
-| Toggle search bar | `Alt+Space` *(auto-fallback: `Win+Alt+Space` → `Ctrl+Shift+Space` → `Ctrl+Alt+K`)* |
-| Select result | `Up` / `Down` |
-| Open selected | `Enter` |
-| Open row 1–9 directly | `Alt+1` … `Alt+9` |
-| Reveal in Explorer | `Ctrl+Enter` |
-| Hide bar | `Esc` or lose focus |
-| Quit UI | `Ctrl+Q` |
+<p align="center">
+  <img src="assets/controls-map.svg" alt="Fig. 6 — Keyboard Controls, Index Anatomy and Configuration" width="100%"/>
+</p>
 
----
-
-## Configuration
-
-Edit `%APPDATA%\BloodSpotlight\config.txt`:
+### `%APPDATA%\BloodSpotlight\config.txt`
 
 ```ini
-# Preferred global hotkey chord (falls back automatically if already taken)
+# Preferred global hotkey chord (auto-fallback: Win+Alt+Space → Ctrl+Shift+Space → Ctrl+Alt+K)
 # hotkey=Alt+Space
 
 # Theme: iron (dark default, IRN) or paper (light, PPR)
@@ -187,11 +220,23 @@ theme=iron
 # Hide other users' profiles (e.g. C:\Users\proof) inside the elevated indexer.
 # C:\Users\Public always stays visible.
 show_other_users=false
+
+# Index TIER_JUNK system caches/temp entries (default false saves ~23 MB RAM)
+index_junk=false
+
+# Learned launch ranking stored in %APPDATA%\BloodSpotlight\history.tsv (500-entry LRU)
+learn_history=true
 ```
+
+### CLI Flags
+
+- **`indexer.exe`:** `<drive>` (`C`), `--show-other-users`, `--index-junk`, `--no-cache`, `--dev`, `--stop-file <path>` (honored only with `--dev`)
+- **`spotlight.exe`:** `--hotkey <chord>`, `--theme iron|paper`, `--start-hidden`
+- **`pipe_cli.exe`:** `status`, `search <query>`, `recent [limit]`, `test-security`
 
 ### Built-in System Entries
 
-Common Windows apps & settings that don't have straightforward filenames surface immediately with a `SYS` patina tag:
+Common Windows apps & settings surface immediately with a `SYS` patina tag:
 - **Apps:** `Terminal` (`wt.exe`), `Command Prompt` (`cmd.exe`), `PowerShell` (`powershell.exe`), `Task Manager`, `Control Panel`, `Calculator`, `Paint`
 - **Settings (`ms-settings:*`):** `Settings`, `Display`, `Sound`, `Network`, `Bluetooth`, `Windows Update`, `Apps`
 
@@ -201,14 +246,13 @@ Common Windows apps & settings that don't have straightforward filenames surface
 
 Pinned toolchain (never auto-upgraded):
 - **Blood:** `v0.0.28` ([`blood-0.0.28-windows-x86_64.zip`](https://github.com/anomalyco/blood/releases/tag/v0.0.28), SHA-256 `096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b`)
-- **LLVM:** `23.1.7`
-- **MSVC:** `14.39` + Windows SDK `10.0.22621`
+- **LLVM:** `23.1.7` · **MSVC:** `14.39` · **Windows SDK:** `10.0.22621`
 
 ```powershell
-# Type-check all packages
-foreach ($pkg in @("index","ipc","win32","indexer","spotlight")) { blood check $pkg }
+# Type-check all 6 packages
+foreach ($pkg in @("index","ipc","win32","indexer","spotlight","pipe_cli")) { blood check $pkg }
 
-# Run all 42 unit tests
+# Run all 58 unit tests
 blood test
 
 # Build release binaries
@@ -219,8 +263,19 @@ blood build pipe_cli --release -o dist\pipe_cli.exe
 # Diagnostics (from a normal non-elevated terminal)
 .\dist\pipe_cli.exe status
 .\dist\pipe_cli.exe search explorer
+.\dist\pipe_cli.exe recent 9
 .\dist\pipe_cli.exe test-security
 ```
+
+---
+
+## Troubleshooting & FAQ
+
+- **Hotkey didn't open the bar:** If `Alt+Space` is claimed by another app (e.g. PowerToys or Flow Launcher), Blood Spotlight automatically tries `Win+Alt+Space` → `Ctrl+Shift+Space` → `Ctrl+Alt+K` and displays the active chord in the footer bar.
+- **UI shows `"Indexing files..."` or `"Reconnecting..."`:** The named pipe opens in `< 5 ms` while `indexer.exe` loads/scans NTFS. Check `.\pipe_cli.exe status` or ensure the `BloodSpotlight-Indexer` task is running in Task Scheduler.
+- **Windows SmartScreen warning:** Binaries are unsigned. Compare `Get-FileHash` output with `SHA256SUMS.txt` on the matching GitHub Release before proceeding.
+- **How to verify RAM like our benchmarks:** Open Task Manager → *Details* tab → add the **Memory (active private working set)** column (`PrivateWS`) for `indexer.exe` and `spotlight.exe`.
+- **Cache not saving in `C:\ProgramData\BloodSpotlight`:** Confirm explicit ACLs with `icacls "C:\ProgramData\BloodSpotlight"` (`SYSTEM:(OI)(CI)(F)`, `Administrators:(OI)(CI)(F)`, `Users:(OI)(CI)(RX)`).
 
 ---
 
@@ -228,14 +283,15 @@ blood build pipe_cli --release -o dist\pipe_cli.exe
 
 ```text
 blood-spot/
-├── index/          Pure Blood: contiguous names buffer, 48-bit MFT bsearch, SIMD search, USN journal, BSIDX001 cache
-├── ipc/            Pure Blood: strict bounded binary IPC protocol (Status + Search allowlist)
-├── win32/          Single allow_ffi package: NTFS ioctls, SID/DACL named pipe, ShellExecuteW, icons, streaming cache I/O
-├── indexer/        Elevated daemon serving pipe immediately + loading/scanning/watching NTFS
-├── spotlight/      Non-elevated native Win32 GDI floating bar (0 GPU DLLs), ferric.tech IRN/PPR theme, icons, built-ins
-├── pipe_cli/       Diagnostic CLI (status, search, test-security)
-├── packaging/      Inno Setup 6 installer script (installer.iss) and winget manifest templates
-├── assets/         Animated ferric.tech SVGs and v0.1.0 screenshots
+├── index/          Pure Blood: buffer, 48-bit MFT bsearch, SIMD search, query.blood, recent.blood, journal, BSIDX001 v2 cache
+├── ipc/            Pure Blood: strict bounded binary IPC protocol (Status + Search + Recent allowlist)
+├── win32/          Single allow_ffi package: NTFS ioctls, SID/DACL pipe, gdi_ui.blood, ShellExecuteW, icons, cache I/O
+├── indexer/        Elevated daemon: immediate pipe + cache load/scan + live 250 ms USN watch + recent.bin
+├── spotlight/      Non-elevated native Win32 GDI bar (0 GPU DLLs): editor.blood, history.blood, theme.blood, icons, built-ins
+├── pipe_cli/       Diagnostic CLI (status, search, recent, test-security)
+├── packaging/      Inno Setup 6 script (installer.iss) and winget 1.9.0 manifest templates
+├── assets/         Scientific chalkboard SVGs (hero + Fig. 1–6); demo.gif & screenshots kept on disk
+├── bench/          Verification, benchmark, and stress-test scripts
 ├── .github/        Windows CI (ci.yml) and tagged Release (release.yml) workflows
 ├── install.ps1     Elevated installer (explicit ACLs + Priority=4 per-user logon tasks)
 └── uninstall.ps1   Clean uninstaller
@@ -243,16 +299,27 @@ blood-spot/
 
 ---
 
+## Contributing
+
+Issues and PRs are welcome! Please keep the toolchain pinned to **Blood `v0.0.28`** (do not upgrade without discussion), keep all Win32 FFI inside `win32/`, and run `blood check` on all 6 packages plus `blood test` (`58/58` passing) before opening a PR.
+
+---
+
 ## Known Limitations & Roadmap
 
-- **Local NTFS drives only** (no ReFS/FAT/exFAT or network shares).
-- **Single-volume indexing** (`C:` default; configurable via `-Drive`).
+- **Local NTFS drives only** (no ReFS, FAT/exFAT, or network shares) and **single-volume indexing** (`C:` default via `-Drive`).
 - **`Terminal` (`wt.exe`) icon** uses Windows' generic execution-alias stub icon because `WindowsApps\wt.exe` is a reparse point.
-- **Planned for `v0.2.0`:** Real package icon extraction for `WindowsApps` aliases, multi-drive NTFS indexing, system tray menu & live theme switcher, and code signing.
+- **Planned for `v0.3.0`:**
+  - Actions menu (`Copy path`, `Run as admin`, `Open terminal here`)
+  - Inline calculator directly in the search bar
+  - System tray icon + GUI settings window (replacing manual `config.txt` edits)
+  - Long-uptime handle/memory audit (`v0.2.1` check)
+  - `WindowsApps` package icon extraction, multi-drive NTFS indexing, `winget` submission, and code signing
+  - Optional 4-byte packed entries / `mmap`-backed `frns` array for further RAM savings
 
 ---
 
 ## Changelog & License
 
-- See [CHANGELOG.md](CHANGELOG.md) for the complete `v0.1.0` history.
+- See [CHANGELOG.md](CHANGELOG.md) for the complete **`v0.2.0`** and **`v0.1.0`** history.
 - Released under the [MIT License](LICENSE).
