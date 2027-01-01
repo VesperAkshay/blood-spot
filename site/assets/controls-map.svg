@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 348" width="960" height="348" role="img" aria-labelledby="title desc">
+  <title id="title">Fig. 6 — Controls, Index Byte Breakdown &amp; config.txt Reference</title>
+  <desc id="desc">Green chalkboard white chalk reference diagram showing curved keycaps for all Blood Spot keyboard shortcuts, the 74.3 MB vs 51.4 MB index memory breakdown, and the full config.txt options.</desc>
+  <style>
+    .c-serif {
+      fill: #F4F2EC;
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-math {
+      fill: #EAE8E0;
+      font-family: 'Cambria Math', 'Georgia', 'Times New Roman', serif;
+      font-style: italic;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-dim {
+      fill: rgba(244,242,236,0.74);
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-mono {
+      fill: rgba(244,242,236,0.92);
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: fadeChalk 0.55s ease forwards;
+    }
+    .draw {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 2600;
+      stroke-dashoffset: 2600;
+      animation: sketch 1.15s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-mid {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 640;
+      stroke-dashoffset: 640;
+      animation: sketchMid 0.8s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-sm {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 240;
+      stroke-dashoffset: 240;
+      animation: sketchSm 0.45s ease-out forwards;
+    }
+    .hatch {
+      fill: none;
+      stroke: rgba(244,242,236,0.40);
+      stroke-width: 1.05;
+      stroke-linecap: round;
+      opacity: 0;
+      animation: fadeChalk 0.7s ease forwards;
+    }
+    @keyframes sketch {
+      0% { stroke-dashoffset: 2600; opacity: 0.15; }
+      10% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchMid {
+      0% { stroke-dashoffset: 640; opacity: 0.15; }
+      12% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchSm {
+      0% { stroke-dashoffset: 240; opacity: 0.15; }
+      20% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes fadeChalk {
+      0% { opacity: 0; transform: translateY(2px); }
+      100% { opacity: 0.96; transform: translateY(0); }
+    }
+    .t0 { animation-delay: 0.08s; }
+    .t1 { animation-delay: 0.45s; }
+    .t2 { animation-delay: 0.95s; }
+    .t3 { animation-delay: 1.45s; }
+    .t4 { animation-delay: 1.95s; }
+    .t5 { animation-delay: 2.45s; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-mid, .draw-sm { animation: none; stroke-dashoffset: 0; opacity: 0.92; }
+      .c-serif, .c-math, .c-dim, .c-mono, .hatch { animation: none; opacity: 0.96; }
+    }
+  </style>
+
+  <defs>
+    <radialGradient id="greenBoardC" cx="46%" cy="38%" r="78%">
+      <stop offset="0%" stop-color="#254C39"/>
+      <stop offset="58%" stop-color="#1A392A"/>
+      <stop offset="100%" stop-color="#10251B"/>
+    </radialGradient>
+    <filter id="chalkStrokeC" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.06" numOctaves="3" seed="53" result="wob"/>
+      <feDisplacementMap in="SourceGraphic" in2="wob" scale="2.1" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.92" numOctaves="2" seed="18" result="gr"/>
+      <feColorMatrix type="matrix" in="gr" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.46 1.15" result="gm"/>
+      <feComposite in="disp" in2="gm" operator="in"/>
+    </filter>
+    <filter id="chalkWriteC" x="-2%" y="-6%" width="104%" height="112%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="2" seed="15" result="tn"/>
+      <feDisplacementMap in="SourceGraphic" in2="tn" scale="0.68" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="eraserDustC">
+      <feTurbulence type="fractalNoise" baseFrequency="0.011 0.022" numOctaves="4" seed="59"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.96  0 0 0 0 0.96  0 0 0 0 0.93  0 0 0 0.095 0"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="348" fill="url(#greenBoardC)"/>
+  <rect x="0" y="0" width="960" height="348" filter="url(#eraserDustC)"/>
+
+  <!-- Outer curved frame & header -->
+  <g filter="url(#chalkStrokeC)">
+    <path class="draw t0" stroke-width="1.35" stroke-opacity="0.46"
+          d="M 16 16 Q 480 10 944 17 Q 949 174 942 332 Q 480 338 17 331 Q 11 174 16 16 Z"/>
+    <path class="draw t0" stroke-width="2.0"
+          d="M 32 56 Q 300 52 540 57 T 926 54"/>
+    <!-- Center curved margin divider -->
+    <path class="draw-mid t1" stroke-width="1.2" stroke-opacity="0.38"
+          d="M 462 72 C 458 148 466 230 460 314"/>
+  </g>
+  <g filter="url(#chalkWriteC)">
+    <text class="c-serif t0" x="34" y="43" font-size="18.5" font-weight="700">Fig. 6.  Keyboard Controls, Index Anatomy &amp; Configuration</text>
+    <text class="c-math t0" x="924" y="43" font-size="12.5" text-anchor="end">44.2 B/entry · 58.4 B/file</text>
+  </g>
+
+  <!-- ==================== (a) Controls Keycaps (left) ==================== -->
+  <g filter="url(#chalkWriteC)">
+    <text class="c-serif t1" x="38" y="82" font-size="13.2" font-weight="700">(a) Keyboard Controls</text>
+  </g>
+  <g filter="url(#chalkStrokeC)">
+    <!-- 7 curved chalk keycaps -->
+    <path class="draw-sm t1" stroke-width="1.5" d="M 42 97 Q 96 93 150 97 Q 154 108 150 119 Q 96 123 42 119 Q 38 108 42 97 Z"/>
+    <path class="draw-sm t1" stroke-width="1.5" d="M 42 135 Q 96 131 150 135 Q 154 146 150 157 Q 96 161 42 157 Q 38 146 42 135 Z"/>
+    <path class="draw-sm t2" stroke-width="1.5" d="M 42 167 Q 96 163 150 167 Q 154 178 150 189 Q 96 193 42 189 Q 38 178 42 167 Z"/>
+    <path class="draw-sm t2" stroke-width="1.5" d="M 42 199 Q 96 195 150 199 Q 154 210 150 221 Q 96 225 42 221 Q 38 210 42 199 Z"/>
+    <path class="draw-sm t2" stroke-width="1.5" d="M 42 231 Q 96 227 150 231 Q 154 242 150 253 Q 96 257 42 253 Q 38 242 42 231 Z"/>
+    <path class="draw-sm t3" stroke-width="1.5" d="M 42 263 Q 96 259 150 263 Q 154 274 150 285 Q 96 289 42 285 Q 38 274 42 263 Z"/>
+    <path class="draw-sm t3" stroke-width="1.5" d="M 42 295 Q 96 291 150 295 Q 154 306 150 317 Q 96 321 42 317 Q 38 306 42 295 Z"/>
+  </g>
+  <g filter="url(#chalkWriteC)">
+    <text class="c-mono t1" x="96" y="112" font-size="9.5" text-anchor="middle" font-weight="700">Alt+Space</text>
+    <text class="c-serif t1" x="164" y="110" font-size="11">Toggle floating bar</text>
+    <text class="c-dim t1" x="164" y="123" font-size="8.6">fallback: Win+Alt+Space → Ctrl+Shift+Space → Ctrl+Alt+K</text>
+
+    <text class="c-mono t1" x="96" y="150" font-size="9.5" text-anchor="middle" font-weight="700">↑ / ↓</text>
+    <text class="c-serif t1" x="164" y="150" font-size="11">Select result (up to 20, scrollable)</text>
+
+    <text class="c-mono t2" x="96" y="182" font-size="9.5" text-anchor="middle" font-weight="700">Enter</text>
+    <text class="c-serif t2" x="164" y="182" font-size="11">Open via non-elevated ShellExecuteW</text>
+
+    <text class="c-mono t2" x="96" y="214" font-size="9.5" text-anchor="middle" font-weight="700">Alt+1..9</text>
+    <text class="c-serif t2" x="164" y="214" font-size="11">Launch visible row 1–9 directly</text>
+
+    <text class="c-mono t2" x="96" y="246" font-size="9.2" text-anchor="middle" font-weight="700">Ctrl+Enter</text>
+    <text class="c-serif t2" x="164" y="246" font-size="11">Reveal in Explorer (select item)</text>
+
+    <text class="c-mono t3" x="96" y="278" font-size="9.5" text-anchor="middle" font-weight="700">Esc / Blur</text>
+    <text class="c-serif t3" x="164" y="278" font-size="11">Hide bar (stays warm in RAM)</text>
+
+    <text class="c-mono t3" x="96" y="310" font-size="9.5" text-anchor="middle" font-weight="700">Ctrl+Q</text>
+    <text class="c-serif t3" x="164" y="310" font-size="11">Quit UI process cleanly</text>
+  </g>
+
+  <!-- ==================== (b) Index Memory Anatomy + config.txt (right) ==================== -->
+  <g filter="url(#chalkWriteC)">
+    <text class="c-serif t1" x="488" y="82" font-size="13.2" font-weight="700">(b) Index Byte Anatomy (No FrnMap, No Lowercase Copy)</text>
+  </g>
+  <g filter="url(#chalkStrokeC)">
+    <!-- Stacked curved bar proportional to 40.2 / 19.9 / 13.2 MB (total width = 424 px) -->
+    <!-- names: 232px (54.8%) -->
+    <path class="draw-mid t2" stroke-width="1.9"
+          d="M 488 102 Q 604 97 718 102 Q 722 120 718 138 Q 604 143 488 138 Q 484 120 488 102 Z"/>
+    <path class="hatch t2" d="M 504 136 Q 534 118 564 102 M 548 136 Q 578 118 608 102 M 592 136 Q 622 118 652 102 M 636 136 Q 666 118 696 102"/>
+    <!-- entries: 115px (27.1%) -->
+    <path class="draw-mid t2" stroke-width="1.9"
+          d="M 724 102 Q 780 97 835 102 Q 839 120 835 138 Q 780 143 724 138 Q 720 120 724 102 Z"/>
+    <!-- frns: 76px (17.9%) -->
+    <path class="draw-mid t2" stroke-width="1.9"
+          d="M 841 102 Q 877 97 912 102 Q 916 120 912 138 Q 877 143 841 138 Q 837 120 841 102 Z"/>
+    <!-- Curved curly note under bar -->
+    <path class="draw-mid t3" stroke-width="1.35" stroke-opacity="0.7"
+          d="M 488 148 Q 492 158 594 158 Q 698 158 702 166 Q 706 158 808 158 Q 908 158 912 148"/>
+  </g>
+  <g filter="url(#chalkWriteC)">
+    <text class="c-mono t2" x="603" y="118" font-size="9.2" text-anchor="middle" font-weight="700">names (40.2 MB)</text>
+    <text class="c-dim t2" x="603" y="131" font-size="8.2" text-anchor="middle">24.2 B/entry UTF-8</text>
+
+    <text class="c-mono t2" x="780" y="118" font-size="9.0" text-anchor="middle" font-weight="700">entries</text>
+    <text class="c-dim t2" x="780" y="131" font-size="8.2" text-anchor="middle">12 B (19.9 MB)</text>
+
+    <text class="c-mono t2" x="877" y="118" font-size="9.0" text-anchor="middle" font-weight="700">frns</text>
+    <text class="c-dim t2" x="877" y="131" font-size="8.2" text-anchor="middle">8 B (13.2 MB)</text>
+
+    <text class="c-math t3" x="700" y="182" font-size="10.2" text-anchor="middle">v0.1.0 full: 74.3 MB (1.75M)  →  v0.2.0 default: 51.4 MB (1.36M, index_junk=false)</text>
+  </g>
+
+  <!-- config.txt chalk card -->
+  <g filter="url(#chalkStrokeC)">
+    <path class="draw t4" stroke-width="1.8"
+          d="M 490 202 Q 702 196 914 202 Q 922 206 920 260 Q 922 314 912 318 Q 702 324 490 318 Q 482 313 484 260 Q 482 207 490 202 Z"/>
+    <path class="draw-mid t4" stroke-width="1.15" stroke-opacity="0.5" d="M 496 226 Q 702 223 908 227"/>
+  </g>
+  <g filter="url(#chalkWriteC)">
+    <text class="c-serif t4" x="498" y="219" font-size="11.2" font-weight="700">%APPDATA%\BloodSpotlight\config.txt</text>
+    <text class="c-math t4" x="908" y="219" font-size="9.6" text-anchor="end">defaults</text>
+
+    <text class="c-mono t5" x="500" y="244" font-size="9.2">hotkey=Alt+Space</text>
+    <text class="c-dim t5" x="706" y="244" font-size="8.8"># auto-fallback if taken</text>
+
+    <text class="c-mono t5" x="500" y="261" font-size="9.2">theme=iron</text>
+    <text class="c-dim t5" x="706" y="261" font-size="8.8"># iron (IRN) | paper (PPR)</text>
+
+    <text class="c-mono t5" x="500" y="278" font-size="9.2">show_other_users=false</text>
+    <text class="c-dim t5" x="706" y="278" font-size="8.8"># Public always stays visible</text>
+
+    <text class="c-mono t5" x="500" y="295" font-size="9.2">index_junk=false</text>
+    <text class="c-dim t5" x="706" y="295" font-size="8.8"># skips TIER_JUNK (~−23 MB)</text>
+
+    <text class="c-mono t5" x="500" y="311" font-size="9.2">learn_history=true</text>
+    <text class="c-dim t5" x="706" y="311" font-size="8.8"># history.tsv (500-entry LRU)</text>
+  </g>
+</svg>

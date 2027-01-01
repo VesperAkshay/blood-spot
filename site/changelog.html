@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#080708" />
+  <meta name="author" content="VesperAkshay" />
+  <meta name="robots" content="index, follow" />
+  <title>Changelog — Blood Spot</title>
+  <meta name="description" content="Release history and changelog for Blood Spot — native Windows 10/11 file search built in Blood 0.0.28." />
+  <link rel="canonical" href="https://bloodspot.ferric.tech/changelog.html" />
+  <link rel="icon" href="assets/drop.svg" type="image/svg+xml" />
+  <link rel="icon" href="assets/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta property="og:site_name" content="Blood Spot" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:title" content="Changelog — Blood Spot" />
+  <meta property="og:description" content="Every shipped release of Blood Spot — native Windows 10/11 file search with 54.7 MB idle RAM and sub-millisecond cached search." />
+  <meta property="og:image" content="https://bloodspot.ferric.tech/assets/og-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Blood Spot wordmark, mascot Spot holding a gold folder, and benchmark highlights." />
+  <meta property="og:url" content="https://bloodspot.ferric.tech/changelog.html" />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Changelog — Blood Spot" />
+  <meta name="twitter:description" content="Every shipped release of Blood Spot — native Windows 10/11 file search built in Blood 0.0.28." />
+  <meta name="twitter:image" content="https://bloodspot.ferric.tech/assets/og-card.png" />
+  <meta name="twitter:image:alt" content="Blood Spot wordmark, mascot Spot holding a gold folder, and benchmark highlights." />
+  <link rel="preload" href="assets/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="assets/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "name": "Changelog — Blood Spot",
+        "description": "Release history and changelog for Blood Spot — native Windows 10/11 file search built in Blood 0.0.28.",
+        "url": "https://bloodspot.ferric.tech/changelog.html",
+        "isPartOf": {
+          "@type": "WebSite",
+          "name": "Blood Spot",
+          "url": "https://bloodspot.ferric.tech/"
+        }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "Home",
+            "item": "https://bloodspot.ferric.tech/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "Changelog",
+            "item": "https://bloodspot.ferric.tech/changelog.html"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="Blood Spot home">
+        <img class="brand-icon" src="assets/drop.svg" alt="" width="22" height="22" />
+        <span class="brand-name">BLOOD SPOT</span>
+        <span class="tag tag-blood">v0.2.1</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html#demo">Demo</a>
+        <a href="index.html#plates">Architecture</a>
+        <a href="index.html#benchmarks">Benchmarks</a>
+        <a href="changelog.html" aria-current="page">Changelog</a>
+        <a href="index.html#install">Download</a>
+      </nav>
+      <a class="header-gh" href="https://github.com/VesperAkshay/blood-spot" target="_blank" rel="noreferrer" aria-label="Blood Spot on GitHub">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38l-.01-1.49c-2.23.48-2.7-.94-2.7-.94-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.82 1.23.82.71 1.22 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="cl-hero">
+      <div class="container">
+        <div class="cl-hero-row">
+          <div>
+            <p class="eyebrow">RELEASE HISTORY · KEEP A CHANGELOG · SEMVER</p>
+            <h1 class="cl-title">Changelog<span class="dot">.</span></h1>
+            <p class="cl-lead">Every shipped release of Blood Spot — native Windows 10/11 file search built in pinned Blood <code>0.0.28</code> with zero external dependencies.</p>
+          </div>
+          <a class="btn btn-ghost" href="https://github.com/VesperAkshay/blood-spot/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Raw CHANGELOG.md ↗</a>
+        </div>
+
+        <div class="cl-filters" role="group" aria-label="Filter changelog entries">
+          <button type="button" class="cl-filter" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="cl-filter" data-filter="added" aria-pressed="false">Added</button>
+          <button type="button" class="cl-filter" data-filter="changed" aria-pressed="false">Changed</button>
+          <button type="button" class="cl-filter" data-filter="fixed" aria-pressed="false">Fixed</button>
+          <button type="button" class="cl-filter" data-filter="security" aria-pressed="false">Security</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="container cl-timeline" aria-label="Releases">
+      <!-- ==================== v0.2.1 ==================== -->
+      <article class="cl-release" id="v0-2-1">
+        <div class="cl-meta">
+          <div class="cl-ver">
+            <span>v0.2.1</span>
+            <span class="tag tag-blood">Latest</span>
+          </div>
+          <p class="cl-date">2027-01-01</p>
+          <a class="cl-rel-link" href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.1" target="_blank" rel="noreferrer">GitHub Release ↗</a>
+        </div>
+        <div class="cl-body">
+          <p class="cl-summary">Rebranded the product as <strong>Blood Spot</strong> (<code>blood-spot</code>) ahead of WinGet publication while keeping internal install, cache, pipe, and task names stable for seamless in-place upgrades.</p>
+
+          <section class="cl-group" data-kind="changed">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-changed">Changed</span></div>
+            <ul class="cl-list">
+              <li><strong>Rebranded as Blood Spot (<code>blood-spot</code>)</strong> across the window title, Inno Setup installer (<code>BloodSpot-Setup-v0.2.1-win-x64.exe</code>), portable archive (<code>BloodSpot-v0.2.1-win-x64.zip</code>), README, scientific chalkboard SVGs, and WinGet manifests (<code>VesperAkshay.BloodSpot</code>, moniker <code>blood-spot</code>).</li>
+              <li>Kept internal install/cache/config paths (<code>C:\Program Files\BloodSpotlight</code>, <code>C:\ProgramData\BloodSpotlight</code>, <code>%APPDATA%\BloodSpotlight</code>), named pipe (<code>\\.\pipe\BloodSpotlight.Index.v1</code>), scheduled tasks, and Inno Setup <code>AppId</code> unchanged for seamless in-place upgrades.</li>
+            </ul>
+          </section>
+
+          <section class="cl-group" data-kind="added">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-added">Added</span></div>
+            <ul class="cl-list">
+              <li>Full green scientific chalkboard SVG suite (<code>hero.svg</code>, <code>benchmarks.svg</code>, <code>query-engine.svg</code>, <code>architecture.svg</code>, <code>security-boundary.svg</code>, <code>startup-lifecycle.svg</code>, <code>controls-map.svg</code>) and expanded <code>README.md</code> documentation.</li>
+              <li>Validated WinGet <code>1.9.0</code> manifests submitted via <a href="https://github.com/microsoft/winget-pkgs/pull/524587" target="_blank" rel="noreferrer">microsoft/winget-pkgs#524587</a>.</li>
+            </ul>
+          </section>
+        </div>
+      </article>
+
+      <!-- ==================== v0.2.0 ==================== -->
+      <article class="cl-release" id="v0-2-0">
+        <div class="cl-meta">
+          <div class="cl-ver"><span>v0.2.0</span></div>
+          <p class="cl-date">2026-12-31</p>
+          <a class="cl-rel-link" href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0" target="_blank" rel="noreferrer">GitHub Release ↗</a>
+        </div>
+        <div class="cl-body">
+          <p class="cl-summary">Replaced <code>pkg/ui</code> &amp; D3D12 with a pure-Blood native Win32 GDI UI — slashing hidden idle RAM from <strong>168.7 MB → 54.7 MB</strong> (<strong>6.7× lighter</strong> than Everything + Flow Launcher).</p>
+
+          <section class="cl-group" data-kind="added">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-added">Added</span></div>
+            <ul class="cl-list">
+              <li><strong>Pure-Blood Native Win32 GDI UI</strong> (<code>win32/gdi_ui.blood</code>, <code>spotlight/editor.blood</code>): removed <code>pkg/ui</code> and D3D12 completely (<code>0</code> external deps, <code>0</code> GPU DLLs, <code>24</code> loaded modules, <code>0.64 MB</code> binary). Hidden idle <code>PrivateWS</code> dropped <strong>96.8 MB → 1.25–1.95 MB</strong> (−98.7%).</li>
+              <li><strong>Phase A — Speed &amp; Memory:</strong> <code>index_junk=false</code> default (<code>index.bin</code> <strong>78.0 MB → 51.4 MB</strong>, <code>indexer.exe</code> <strong>75.6 MB → 52.8 MB</strong>), <code>CACHE_VERSION = 2</code>, and <code>SearchCache</code> incremental narrowing (<code>expl</code> 1.09 ms, <code>explo</code> <strong>0.19 ms</strong>, <code>explorer</code> <strong>0.41 ms</strong>).</li>
+              <li><strong>Phase B — Everything-Grade Query Engine (<code>index/query.blood</code>):</strong> Multi-term AND (<code>windows explorer</code>), <code>!exclude</code> (<code>chrome !dll !browser</code>), <code>"quoted phrase"</code>, <code>ext:pdf</code> / <code>*.pdf</code>, <code>folder:</code> / <code>file:</code>, <code>path:</code> / <code>\</code>, <code>case:</code>, <code>−400</code> noise extension penalty, Unicode case-folding, and Damerau-Levenshtein typo tolerance (<code>chrme</code> → <code>chrome.exe</code>).</li>
+              <li><strong>Phase C — Daily Driver &amp; Packaging:</strong> Learned frecency ranking (<code>spotlight/history.blood</code>, <code>history.tsv</code>, 500-entry LRU, <code>+450</code> query affinity), recent files on empty bar (<code>RecentRing</code>, <code>BSREC001</code>, read-only <code>OP_RECENT = 3</code>), Inno Setup 6 one-click installer (<code>packaging/installer.iss</code>), and WinGet manifest templates.</li>
+            </ul>
+          </section>
+
+          <section class="cl-group" data-kind="fixed">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-fixed">Fixed</span></div>
+            <ul class="cl-list">
+              <li>Filtered Blood Spot’s own <code>C:\ProgramData\BloodSpotlight\</code> cache files out of <code>RecentRing</code>.</li>
+            </ul>
+          </section>
+        </div>
+      </article>
+
+      <!-- ==================== v0.1.0 ==================== -->
+      <article class="cl-release" id="v0-1-0">
+        <div class="cl-meta">
+          <div class="cl-ver"><span>v0.1.0</span></div>
+          <p class="cl-date">2026-12-31</p>
+          <a class="cl-rel-link" href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.1.0" target="_blank" rel="noreferrer">GitHub Release ↗</a>
+        </div>
+        <div class="cl-body">
+          <p class="cl-summary">First public MVP release — own read-only NTFS MFT scanner, live USN Change Journal, verified disk cache, split-privilege named pipe, and floating desktop search bar.</p>
+
+          <section class="cl-group" data-kind="added">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-added">Added</span></div>
+            <ul class="cl-list">
+              <li><strong>Read-only NTFS MFT scanner &amp; compact index:</strong> <code>FSCTL_ENUM_USN_DATA</code>, single contiguous UTF-8 buffer (<code>~44.2 B/entry</code>, <code>~74.3 MB</code> for 1.75M entries), 48-bit MFT binary search (eliminated the 48 MB <code>FrnMap</code>), and precomputed rank tiers with zero extra bytes per entry.</li>
+              <li><strong>Live USN Journal engine (<code>index/journal.blood</code>):</strong> Cursor saved before scanning, replays changes afterward, handles create/delete/rename/move/sequence reuse, auto-rescans on journal wrap or ID change, and compacts in <strong>50 ms</strong> on 50k-file churn (0 diff vs fresh scan, 0.00% idle CPU).</li>
+              <li><strong>Split-privilege named pipe IPC:</strong> Bounded binary protocol accepting only <code>Status</code> and <code>Search</code> (upgraded with <code>Recent</code> in v0.2.0), protected user-SID DACL, <code>PIPE_REJECT_REMOTE_CLIENTS</code>, and <code>FILE_FLAG_FIRST_PIPE_INSTANCE</code>.</li>
+              <li><strong>Verified on-disk cache (<code>index/cache.blood</code>):</strong> Atomic <code>MoveFileExW</code> write in 1 MiB chunks, validating magic, version, drive, volume serial, root FRN, user profile, journal ID, USN bounds, MFT ordering, and 64-bit checksum (<strong>55 ms</strong> warm load, <strong>144 ms</strong> ready).</li>
+              <li><strong>Floating UI &amp; Installer:</strong> Configurable global hotkey with auto-fallback, off-UI-thread icon extraction (60-slot LRU), non-elevated <code>ShellExecuteW</code> / <code>SHOpenFolderAndSelectItems</code>, built-in apps &amp; <code>ms-settings:*</code> entries, <code>install.ps1</code> / <code>uninstall.ps1</code>, and Windows CI/Release workflows.</li>
+            </ul>
+          </section>
+
+          <section class="cl-group" data-kind="fixed">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-fixed">Fixed</span></div>
+            <ul class="cl-list">
+              <li>Swallowed <code>Space</code> key, <code>O(T²)</code> tail-dedup slowdown (<strong>4–15× speedup</strong>), <code>FrnMap</code> tombstone loop, <code>O(N×K)</code> internal-flag scan, overlapped pipe truncation, manual-reset event spin, <code>defer</code> unregistering fallback hotkey, and <code>C:\Users\Public</code> privacy filter bug.</li>
+              <li>Long paths clipping, skipped cold-start save after replay events, and inherited write ACEs on <code>C:\ProgramData\BloodSpotlight</code> (stripped via <code>/inheritance:r</code> + <code>/remove:g</code>).</li>
+            </ul>
+          </section>
+
+          <section class="cl-group" data-kind="security">
+            <div class="cl-group-head"><span class="cl-badge cl-badge-security">Security</span></div>
+            <ul class="cl-list">
+              <li>UI never runs elevated; indexer never opens, executes, writes, or deletes user files.</li>
+              <li><code>D:P(A;;GA;;;&lt;USER_SID&gt;)</code> pipe DACL + client elevation/SID verification + explicit-only ACLs on <code>Program Files</code> and <code>ProgramData</code>.</li>
+              <li><code>show_other_users=false</code> default filter in the indexer; <code>--stop-file</code> restricted strictly to <code>--dev</code> builds.</li>
+            </ul>
+          </section>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>bloodspot.ferric.tech</strong> · Built with Blood · MIT License</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="https://ferric.tech" target="_blank" rel="noreferrer">ferric.tech</a>
+        <a href="https://github.com/VesperAkshay/blood-spot" target="_blank" rel="noreferrer">Source</a>
+        <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.1" target="_blank" rel="noreferrer">Release v0.2.1</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="changelog.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,288 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 384" width="960" height="384" role="img" aria-labelledby="title desc">
+  <title id="title">Fig. 3 — Multi-Term Query Pipeline &amp; Frecency Ranking Model</title>
+  <desc id="desc">Green chalkboard white chalk scientific diagram of Blood Spot's query parser, SearchCache incremental narrowing, u8x32 SIMD scan, filters, noise penalty, Unicode and Damerau-Levenshtein typo fallbacks, and LaunchHistory frecency reranking.</desc>
+  <style>
+    .c-serif {
+      fill: #F4F2EC;
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-math {
+      fill: #EAE8E0;
+      font-family: 'Cambria Math', 'Georgia', 'Times New Roman', serif;
+      font-style: italic;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-dim {
+      fill: rgba(244,242,236,0.74);
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-mono {
+      fill: rgba(244,242,236,0.9);
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: fadeChalk 0.55s ease forwards;
+    }
+    .draw {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 2600;
+      stroke-dashoffset: 2600;
+      animation: sketch 1.15s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-mid {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 620;
+      stroke-dashoffset: 620;
+      animation: sketchMid 0.8s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-sm {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: sketchSm 0.45s ease-out forwards;
+    }
+    .flow {
+      fill: none;
+      stroke: #FFFFFF;
+      stroke-width: 1.4;
+      stroke-linecap: round;
+      stroke-dasharray: 4 10;
+      opacity: 0;
+      animation: flowIn 0.5s ease forwards 4.6s, flowRun 1.7s linear infinite 4.6s;
+    }
+    @keyframes sketch {
+      0% { stroke-dashoffset: 2600; opacity: 0.15; }
+      10% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchMid {
+      0% { stroke-dashoffset: 620; opacity: 0.15; }
+      12% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchSm {
+      0% { stroke-dashoffset: 220; opacity: 0.15; }
+      20% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes fadeChalk {
+      0% { opacity: 0; transform: translateY(2px); }
+      100% { opacity: 0.96; transform: translateY(0); }
+    }
+    @keyframes flowIn { to { opacity: 0.72; } }
+    @keyframes flowRun { to { stroke-dashoffset: -28; } }
+    .t0 { animation-delay: 0.08s; }
+    .t1 { animation-delay: 0.45s; }
+    .t2 { animation-delay: 0.95s; }
+    .t3 { animation-delay: 1.45s; }
+    .t4 { animation-delay: 1.95s; }
+    .t5 { animation-delay: 2.45s; }
+    .t6 { animation-delay: 2.95s; }
+    .t7 { animation-delay: 3.45s; }
+    .t8 { animation-delay: 3.95s; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-mid, .draw-sm { animation: none; stroke-dashoffset: 0; opacity: 0.92; }
+      .c-serif, .c-math, .c-dim, .c-mono { animation: none; opacity: 0.96; }
+      .flow { animation: none; opacity: 0.7; }
+    }
+  </style>
+
+  <defs>
+    <radialGradient id="greenBoardQ" cx="46%" cy="38%" r="78%">
+      <stop offset="0%" stop-color="#254C39"/>
+      <stop offset="58%" stop-color="#1A392A"/>
+      <stop offset="100%" stop-color="#10251B"/>
+    </radialGradient>
+    <filter id="chalkStrokeQ" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.06" numOctaves="3" seed="23" result="wob"/>
+      <feDisplacementMap in="SourceGraphic" in2="wob" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.92" numOctaves="2" seed="11" result="gr"/>
+      <feColorMatrix type="matrix" in="gr" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.46 1.15" result="gm"/>
+      <feComposite in="disp" in2="gm" operator="in"/>
+    </filter>
+    <filter id="chalkWriteQ" x="-2%" y="-6%" width="104%" height="112%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="2" seed="7" result="tn"/>
+      <feDisplacementMap in="SourceGraphic" in2="tn" scale="0.68" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="eraserDustQ">
+      <feTurbulence type="fractalNoise" baseFrequency="0.011 0.022" numOctaves="4" seed="37"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.96  0 0 0 0 0.96  0 0 0 0 0.93  0 0 0 0.095 0"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="384" fill="url(#greenBoardQ)"/>
+  <rect x="0" y="0" width="960" height="384" filter="url(#eraserDustQ)"/>
+
+  <!-- Curved outer frame & header underline -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw t0" stroke-width="1.35" stroke-opacity="0.46"
+          d="M 16 16 Q 480 10 944 17 Q 949 192 942 368 Q 480 374 17 367 Q 11 192 16 16 Z"/>
+    <path class="draw t0" stroke-width="2.0"
+          d="M 32 56 Q 300 52 540 57 T 926 54"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-serif t0" x="34" y="43" font-size="18.5" font-weight="700">Fig. 3.  Multi-Term Query Pipeline &amp; Frecency Ranking Model</text>
+    <text class="c-math t0" x="924" y="43" font-size="12.5" text-anchor="end">index/query.blood  ·  spotlight/history.blood</text>
+  </g>
+
+  <!-- Stage (a): Parse -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-mid t1" stroke-width="1.95"
+          d="M 40 94 Q 118 88 196 95 Q 204 100 202 150 Q 204 200 194 206 Q 118 212 40 205 Q 32 199 34 150 Q 32 100 40 94 Z"/>
+    <path class="draw-sm t1" stroke-width="1.2" stroke-opacity="0.55" d="M 46 122 Q 118 119 190 123"/>
+    <path class="draw-sm t1" stroke-width="1.15" d="M 42 82 C 36 72 55 68 58 79 C 60 89 44 92 42 82 Z"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-math t1" x="50" y="82" font-size="11" text-anchor="middle">a</text>
+    <text class="c-serif t1" x="66" y="82" font-size="11.5" font-weight="700">Parse</text>
+    <text class="c-serif t1" x="118" y="114" font-size="12" font-weight="700" text-anchor="middle">Query Grammar</text>
+    <text class="c-mono t1" x="45" y="140" font-size="9.2">AND · !exclude</text>
+    <text class="c-mono t1" x="45" y="156" font-size="9.2">"quoted phrase"</text>
+    <text class="c-mono t1" x="45" y="172" font-size="9.2">ext:pdf · *.pdf</text>
+    <text class="c-mono t1" x="45" y="188" font-size="9.2">folder: · file:</text>
+    <text class="c-mono t1" x="45" y="200" font-size="8.6">path:\ · case:</text>
+  </g>
+
+  <!-- Curved arrow a -> b -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-sm t2" stroke-width="1.8" d="M 206 149 Q 222 136 239 148"/>
+    <path class="draw-sm t2" stroke-width="1.8" d="M 230 143 Q 236 146 240 148 Q 235 152 230 155"/>
+    <path class="flow" d="M 208 148 Q 222 138 237 147"/>
+  </g>
+
+  <!-- Stage (b): Candidate Scan (SearchCache vs SIMD) -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-mid t2" stroke-width="2.0"
+          d="M 248 94 Q 332 88 416 95 Q 424 100 422 150 Q 424 200 414 206 Q 332 212 248 205 Q 240 199 242 150 Q 240 100 248 94 Z"/>
+    <path class="draw-sm t2" stroke-width="1.2" stroke-opacity="0.55" d="M 254 122 Q 332 119 410 123"/>
+    <path class="draw-sm t2" stroke-width="1.15" d="M 250 82 C 244 72 263 68 266 79 C 268 89 252 92 250 82 Z"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-math t2" x="258" y="82" font-size="11" text-anchor="middle">b</text>
+    <text class="c-serif t2" x="274" y="82" font-size="11.5" font-weight="700">Scan</text>
+    <text class="c-serif t2" x="332" y="114" font-size="12" font-weight="700" text-anchor="middle">SIMD + Cache</text>
+    <text class="c-mono t2" x="254" y="140" font-size="9.0">Prefix extends last?</text>
+    <text class="c-math t2" x="254" y="156" font-size="10.2">yes: SearchCache</text>
+    <text class="c-dim t2" x="254" y="170" font-size="9.2">cap 50k (≈200 KB)</text>
+    <text class="c-math t2" x="254" y="186" font-size="10.2">no: u8x32 SIMD scan</text>
+    <text class="c-dim t2" x="254" y="200" font-size="9.2">1 UTF-8 buf · 0 copy</text>
+  </g>
+
+  <!-- Curved arrow b -> c -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-sm t3" stroke-width="1.8" d="M 426 149 Q 442 136 459 148"/>
+    <path class="draw-sm t3" stroke-width="1.8" d="M 450 143 Q 456 146 460 148 Q 455 152 450 155"/>
+    <path class="flow" d="M 428 148 Q 442 138 457 147"/>
+  </g>
+
+  <!-- Stage (c): Filter & Noise Penalty -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-mid t3" stroke-width="1.95"
+          d="M 468 94 Q 548 88 628 95 Q 636 100 634 150 Q 636 200 626 206 Q 548 212 468 205 Q 460 199 462 150 Q 460 100 468 94 Z"/>
+    <path class="draw-sm t3" stroke-width="1.2" stroke-opacity="0.55" d="M 474 122 Q 548 119 622 123"/>
+    <path class="draw-sm t3" stroke-width="1.15" d="M 470 82 C 464 72 483 68 486 79 C 488 89 472 92 470 82 Z"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-math t3" x="478" y="82" font-size="11" text-anchor="middle">c</text>
+    <text class="c-serif t3" x="494" y="82" font-size="11.5" font-weight="700">Score</text>
+    <text class="c-serif t3" x="548" y="114" font-size="12" font-weight="700" text-anchor="middle">Filters &amp; Tiers</text>
+    <text class="c-mono t3" x="473" y="140" font-size="9.0">exact &gt; prefix &gt; sub</text>
+    <text class="c-mono t3" x="473" y="156" font-size="9.0">O(1) tail_offs dedup</text>
+    <text class="c-mono t3" x="473" y="172" font-size="9.0">user↑ · other-user¬</text>
+    <text class="c-math t3" x="473" y="188" font-size="10.2">noise ext: Δ = −400</text>
+    <text class="c-dim t3" x="473" y="200" font-size="8.6">.dll .pyd .sys .mui .pak</text>
+  </g>
+
+  <!-- Curved arrow c -> d -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-sm t4" stroke-width="1.8" d="M 638 149 Q 654 136 671 148"/>
+    <path class="draw-sm t4" stroke-width="1.8" d="M 662 143 Q 668 146 672 148 Q 667 152 662 155"/>
+    <path class="flow" d="M 640 148 Q 654 138 669 147"/>
+  </g>
+
+  <!-- Stage (d): Frecency Rerank -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw-mid t4" stroke-width="2.1"
+          d="M 680 94 Q 800 88 916 95 Q 926 100 924 150 Q 926 200 914 206 Q 800 212 680 205 Q 672 199 674 150 Q 672 100 680 94 Z"/>
+    <path class="draw-mid t4" stroke-width="1.2" stroke-opacity="0.55" d="M 686 122 Q 800 119 910 123"/>
+    <path class="draw-sm t4" stroke-width="1.15" d="M 682 82 C 676 72 695 68 698 79 C 700 89 684 92 682 82 Z"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-math t4" x="690" y="82" font-size="11" text-anchor="middle">d</text>
+    <text class="c-serif t4" x="706" y="82" font-size="11.5" font-weight="700">UI Rerank (Non-Admin)</text>
+    <text class="c-serif t4" x="800" y="114" font-size="12" font-weight="700" text-anchor="middle">LaunchHistory (500 LRU)</text>
+    <text class="c-mono t4" x="688" y="140" font-size="9.0">history.tsv · decay:</text>
+    <text class="c-math t4" x="688" y="156" font-size="10.2">+280 (≤1d) · +180 (≤7d)</text>
+    <text class="c-math t4" x="688" y="172" font-size="10.2">+90 (≤30d) · +30 (older)</text>
+    <text class="c-math t4" x="688" y="188" font-size="10.5" font-weight="700">+450 exact-query affinity</text>
+    <text class="c-dim t4" x="688" y="201" font-size="8.6">Top-20 + built-ins (SYS)</text>
+  </g>
+
+  <!-- Curved fallback branch under (b)-(c): hits < 5 -> typo & Unicode -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw t5" stroke-width="1.6" stroke-opacity="0.85"
+          d="M 526 209 C 522 232 512 246 504 248"/>
+    <path class="draw-sm t5" stroke-width="1.6" d="M 513 242 Q 507 247 502 248 Q 509 252 514 254"/>
+    <path class="draw t5" stroke-width="1.6"
+          d="M 146 226 Q 320 220 492 226 Q 502 230 500 252 Q 502 274 490 278 Q 320 284 148 278 Q 136 273 138 252 Q 136 231 146 226 Z"/>
+    <!-- Loop return arrow from fallback up to Parse -->
+    <path class="draw-mid t5" stroke-width="1.5" stroke-opacity="0.8"
+          d="M 134 252 C 96 252 84 234 94 210"/>
+    <path class="draw-sm t5" stroke-width="1.5" d="M 88 219 Q 92 213 94 209 Q 97 215 100 220"/>
+    <!-- Parallel curved box for O(T²) fix proof -->
+    <path class="draw t6" stroke-width="1.6"
+          d="M 578 226 Q 748 220 914 226 Q 926 230 924 252 Q 926 274 912 278 Q 748 284 580 278 Q 568 273 570 252 Q 568 231 578 226 Z"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-math t5" x="541" y="220" font-size="9.5" text-anchor="middle">if |hits| &lt; 5</text>
+    <text class="c-serif t5" x="320" y="245" font-size="11.2" font-weight="700" text-anchor="middle">Fallback Paths (Zero Fast-Path Cost)</text>
+    <text class="c-mono t5" x="320" y="262" font-size="8.6" text-anchor="middle">Unicode fold (café ↔ CAFÉ) · Damerau-Lev d≤1 (3–5) / d≤2 (≥6)</text>
+    <text class="c-dim t5" x="320" y="274" font-size="8.1" text-anchor="middle">scanned over TIER_HOT_APP &amp; TIER_PROG only</text>
+
+    <text class="c-serif t6" x="747" y="245" font-size="11.2" font-weight="700" text-anchor="middle">O(T²) Tail-Dedup Fix (v0.1.0, 1.75M entries)</text>
+    <text class="c-math t6" x="747" y="262" font-size="10.2" text-anchor="middle">explorer: 58–112 → 6.8 ms   ·   terminal: 67–136 → 6.0 ms</text>
+    <text class="c-dim t6" x="747" y="274" font-size="8.5" text-anchor="middle">chrome: 66–76 → 6.7 ms  ·  a: 134 → 34.3 ms  (~4–15× speedup)</text>
+  </g>
+
+  <!-- Bottom empirical v0.2.0 query strip -->
+  <g filter="url(#chalkStrokeQ)">
+    <path class="draw t7" stroke-width="1.25" stroke-opacity="0.55"
+          d="M 38 298 Q 480 292 922 298"/>
+    <path class="draw-sm t7" stroke-width="1.1" stroke-opacity="0.35" d="M 218 308 Q 216 326 218 345"/>
+    <path class="draw-sm t7" stroke-width="1.1" stroke-opacity="0.35" d="M 400 308 Q 398 326 400 345"/>
+    <path class="draw-sm t7" stroke-width="1.1" stroke-opacity="0.35" d="M 578 308 Q 576 326 578 345"/>
+    <path class="draw-sm t7" stroke-width="1.1" stroke-opacity="0.35" d="M 754 308 Q 752 326 754 345"/>
+  </g>
+  <g filter="url(#chalkWriteQ)">
+    <text class="c-mono t8" x="128" y="321" font-size="9.0" text-anchor="middle">"windows explorer"</text>
+    <text class="c-math t8" x="128" y="340" font-size="12" font-weight="700" text-anchor="middle">8.22 ms · 36 hits</text>
+
+    <text class="c-mono t8" x="309" y="321" font-size="8.8" text-anchor="middle">"chrome !dll !browser"</text>
+    <text class="c-math t8" x="309" y="340" font-size="12" font-weight="700" text-anchor="middle">4.47 ms · 828 hits</text>
+
+    <text class="c-mono t8" x="489" y="321" font-size="9.0" text-anchor="middle">"ext:pdf resume"</text>
+    <text class="c-math t8" x="489" y="340" font-size="12" font-weight="700" text-anchor="middle">5.06 ms · 67 hits</text>
+
+    <text class="c-mono t8" x="666" y="321" font-size="9.0" text-anchor="middle">"folder:downloads"</text>
+    <text class="c-math t8" x="666" y="340" font-size="12" font-weight="700" text-anchor="middle">4.15 ms · 21 hits</text>
+
+    <text class="c-mono t8" x="838" y="321" font-size="9.0" text-anchor="middle">"chrme" (typo)</text>
+    <text class="c-math t8" x="838" y="340" font-size="12" font-weight="700" text-anchor="middle">34.4 ms · chrome.exe</text>
+
+    <text class="c-dim t8" x="480" y="362" font-size="9.0" text-anchor="middle">Measured live on v0.2.0 (PID 1496, n = 1,362,441, index_junk = false, 51.4 MB CACHE_VERSION = 2) · server_search timings</text>
+  </g>
+</svg>

@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#080708" />
+  <meta name="author" content="VesperAkshay" />
+  <meta name="robots" content="index, follow" />
+  <title>Blood Spot — Fast, local file search for Windows</title>
+  <meta name="description" content="Find files, folders and apps on Windows 10 and 11 with Alt + Space. Blood Spot searches locally using a read-only NTFS index — 54.7 MB idle RAM, 0.19 ms cached search." />
+  <link rel="canonical" href="https://bloodspot.ferric.tech/" />
+  <link rel="icon" href="assets/drop.svg" type="image/svg+xml" />
+  <link rel="icon" href="assets/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta property="og:site_name" content="Blood Spot" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:title" content="Blood Spot — Fast, local file search for Windows" />
+  <meta property="og:description" content="Press Alt + Space to search your PC locally with a read-only NTFS index. 54.7 MB idle RAM, 0.19 ms cached search, 0.00% idle CPU." />
+  <meta property="og:image" content="https://bloodspot.ferric.tech/assets/og-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Blood Spot wordmark, mascot Spot holding a gold folder, and benchmark highlights: 54.7 MB idle RAM, 0.19 ms cached search, 0.00% idle CPU." />
+  <meta property="og:url" content="https://bloodspot.ferric.tech/" />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Blood Spot — Fast, local file search for Windows" />
+  <meta name="twitter:description" content="Press Alt + Space to search your PC locally with a read-only NTFS index. 54.7 MB idle RAM, 0.19 ms cached search." />
+  <meta name="twitter:image" content="https://bloodspot.ferric.tech/assets/og-card.png" />
+  <meta name="twitter:image:alt" content="Blood Spot wordmark, mascot Spot holding a gold folder, and benchmark highlights: 54.7 MB idle RAM, 0.19 ms cached search, 0.00% idle CPU." />
+  <link rel="preload" href="assets/mascot-poster.jpg" as="image" fetchpriority="high" />
+  <link rel="preload" href="assets/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="assets/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Blood Spot",
+        "alternateName": "Blood Spotlight",
+        "description": "Find files, folders and apps on Windows 10 and 11 with Alt + Space. Blood Spot searches locally using a read-only NTFS index.",
+        "url": "https://bloodspot.ferric.tech/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows 10, Windows 11",
+        "softwareVersion": "0.2.1",
+        "fileSize": "2.43 MB",
+        "downloadUrl": "https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-Setup-v0.2.1-win-x64.exe",
+        "releaseNotes": "https://bloodspot.ferric.tech/changelog.html",
+        "license": "https://github.com/VesperAkshay/blood-spot/blob/main/LICENSE",
+        "codeRepository": "https://github.com/VesperAkshay/blood-spot",
+        "image": "https://bloodspot.ferric.tech/assets/og-card.png",
+        "screenshot": "https://bloodspot.ferric.tech/assets/og-card.png",
+        "author": {
+          "@type": "Person",
+          "name": "VesperAkshay",
+          "url": "https://ferric.tech"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Why does Blood Spot ask for Administrator access?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Windows requires elevation to read the NTFS Master File Table (FSCTL_ENUM_USN_DATA) and USN Change Journal directly. Only the background indexer runs elevated with a read-only handle — it never opens, executes, modifies, or deletes your files. The search window runs strictly as your normal user account and communicates over a named pipe locked to your Windows SID."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Blood Spot send any data or telemetry online?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Blood Spot has zero network code, zero analytics, and zero cloud indexing. Your file index, disk cache, and launch history stay completely local on your PC."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why does Windows SmartScreen warn when I run the installer?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The current v0.2.1 release binaries are unsigned, so Windows SmartScreen may show an \"unknown publisher\" warning on first run. Before running, verify your download's SHA-256 hash against SHA256SUMS.txt published on the GitHub Release page, or build directly from source."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Blood Spot compare to Everything and Flow Launcher?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "On the same Windows 11 PC, Everything paired with Flow Launcher used 369 MB of idle PrivateWS memory. Blood Spot combines the NTFS indexer and native Win32 GDI floating search bar into 54.7 MB idle (52.8 MB indexer + 1.9 MB hidden UI) with 0.00% idle CPU and sub-millisecond incremental cached searches."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Blood Spot hide other users' folders and junk files?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. By default, show_other_users=false filters out other accounts' private profiles while keeping C:\\Users\\Public searchable. index_junk=false skips noisy caches and temp trees to keep the index compact (51.4 MB) and results relevant. Both can be changed in config.txt."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <!-- Shared SVG filters: screenprint ink smudge + wet coagulated edges -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <filter id="inkSmudge" x="-8%" y="-10%" width="116%" height="132%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="4" seed="11" result="n1"/>
+        <feDisplacementMap in="SourceGraphic" in2="n1" scale="3.4" xChannelSelector="R" yChannelSelector="G" result="d1"/>
+        <feTurbulence type="fractalNoise" baseFrequency="0.88" numOctaves="2" seed="3" result="grain"/>
+        <feColorMatrix type="matrix" in="grain" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.52 1.18" result="mask"/>
+        <feComposite in="d1" in2="mask" operator="in"/>
+      </filter>
+    </defs>
+  </svg>
+
+  <dialog id="intro-overlay" class="intro-overlay" aria-label="Blood Spot intro">
+    <video id="impact" width="960" height="720" muted playsinline preload="none" aria-hidden="true" src="assets/impact.mp4"></video>
+  </dialog>
+
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Blood Spot home">
+        <img class="brand-icon" src="assets/drop.svg" alt="" width="22" height="22" />
+        <span class="brand-name">BLOOD SPOT</span>
+        <span class="tag tag-blood">v0.2.1</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#demo">Demo</a>
+        <a href="#plates">Architecture</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="#install">Download</a>
+      </nav>
+      <a class="header-gh" href="https://github.com/VesperAkshay/blood-spot" target="_blank" rel="noreferrer" aria-label="Blood Spot on GitHub">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38l-.01-1.49c-2.23.48-2.7-.94-2.7-.94-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.82 1.23.82.71 1.22 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1" class="page-content">
+    <!-- ============ HERO: 3D MASCOT SCENE + STAGGERED ANTON INK-SMUDGE WORDMARK ============ -->
+    <section id="top" class="hero">
+      <div class="container hero-inner">
+        <div class="hero-left">
+          <p class="eyebrow">Native file search for Windows 10 &amp; 11</p>
+
+          <!-- Staggered / non-straight-line Anton ink-smudge dripping wordmark -->
+          <h1><span class="visually-hidden">Blood Spot — Fast, local file search for Windows</span><svg class="wordmark" viewBox="-6 -8 410 248" aria-hidden="true">
+            <g filter="url(#inkSmudge)">
+              <g transform="translate(2, 6) rotate(-4.2 170 60)">
+                <text x="6" y="100" font-family="'Anton', Impact, sans-serif" font-size="112" fill="#d4121f" letter-spacing="2">BLOOD</text>
+                <path d="M 48 95 C 47 121 44 139 50 147 C 56 153 60 143 57 128 L 59 95 Z" fill="#d4121f"/>
+                <path d="M 142 96 C 141 112 139 124 144 130 C 148 134 151 128 150 117 L 150 96 Z" fill="#d4121f"/>
+                <path d="M 234 95 C 233 128 230 150 237 161 C 243 168 248 156 244 137 L 246 95 Z" fill="#d4121f"/>
+                <ellipse class="drip-fall" cx="239" cy="166" rx="4.6" ry="6.2" fill="#d4121f"/>
+                <ellipse class="drip-fall-2" cx="51" cy="152" rx="3.8" ry="5.0" fill="#d4121f"/>
+              </g>
+              <g transform="translate(132, 102) rotate(3.1 165 60)">
+                <circle cx="18" cy="62" r="14" fill="#d4121f"/>
+                <text x="44" y="100" font-family="'Anton', Impact, sans-serif" font-size="112" fill="#f3eee6" letter-spacing="2">SPOT</text>
+                <path d="M 188 98 C 187 110 186 117 190 121 C 193 124 196 119 195 111 L 195 98 Z" fill="#f3eee6" opacity="0.9"/>
+              </g>
+            </g>
+          </svg></h1>
+          <p class="hero-copy">Press <kbd>Alt</kbd> + <kbd>Space</kbd> to find files, folders and apps. Search stays on your PC, with <strong>54.7 MB</strong> of idle memory in our benchmark.</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-blood" href="https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-Setup-v0.2.1-win-x64.exe">
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1v9m-4-4 4 4 4-4M2 11v3h12v-3"/></svg>
+              Download for Windows
+              <span class="btn-meta">2.43 MB</span>
+            </a>
+            <a class="btn btn-ghost" href="#demo">Try the demo ↓</a>
+          </div>
+
+          <p class="micro-note">v0.2.1 · x64 · MIT license · <a href="#install">Portable ZIP &amp; checksums</a></p>
+        </div>
+        <div class="hero-media">
+          <video class="hero-img" width="864" height="768" loop muted playsinline preload="none" poster="assets/mascot-poster.jpg" aria-label="Spot finds a document in a gold folder">
+            <source src="assets/mascot-loop.mp4" type="video/mp4" />
+            <source src="assets/mascot-loop.webm" type="video/webm" />
+          </video>
+          <button class="motion-control" type="button" hidden aria-label="Pause animation">Ⅱ</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ STATS STRIP ============ -->
+    <section class="metrics-strip" aria-label="Measured highlights">
+      <div class="container metrics-grid">
+        <div class="metric-cell">
+          <span class="metric-label">(I) COMBINED IDLE RAM</span>
+          <strong class="metric-value">54.7 MB</strong>
+          <span class="metric-sub">1.36 million indexed entries</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">(II) INCREMENTAL SEARCH</span>
+          <strong class="metric-value">0.19 ms</strong>
+          <span class="metric-sub">Cached query for <code>explo</code></span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">(III) UI FOOTPRINT</span>
+          <strong class="metric-value">1.9 MB</strong>
+          <span class="metric-sub">Hidden search window</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">(IV) IDLE CPU</span>
+          <strong class="metric-value">0.00%</strong>
+          <span class="metric-sub">Indexer and search window</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ LIVE INTERACTIVE SEARCH BAR ============ -->
+    <section id="demo" class="section">
+      <div class="container demo-layout">
+        <div class="demo-copy">
+          <p class="eyebrow">Interactive demo · Sample files</p>
+          <h2 class="display-h2">Type like you<br />actually think.</h2>
+          <p class="section-sub">
+            Try <code>chrome !dll</code> to exclude DLLs or <code>ext:pdf resume</code> to find a PDF. Clear the bar to see recent files. This demo uses sample data and never reads your drive.
+          </p>
+          <div class="preset-row" role="group" aria-label="Try example queries">
+            <button type="button" class="preset-btn" data-query="explorer">explorer</button>
+            <button type="button" class="preset-btn" data-query="terminal">terminal</button>
+            <button type="button" class="preset-btn" data-query="chrome !dll">chrome !dll</button>
+            <button type="button" class="preset-btn" data-query="ext:pdf resume">ext:pdf resume</button>
+            <button type="button" class="preset-btn" data-query="folder:downloads">folder:downloads</button>
+            <button type="button" class="preset-btn" data-query="chrme">chrme</button>
+            <button type="button" class="preset-btn" data-query="">recent</button>
+          </div>
+        </div>
+
+        <search class="spot-window" aria-label="Interactive Blood Spot search bar">
+          <div class="spot-top" aria-hidden="true"></div>
+          <div class="spot-input-row">
+            <span class="spot-prompt" aria-hidden="true">●</span>
+            <input
+              id="spot-input" role="combobox" aria-expanded="true" aria-controls="spot-results"
+              type="text"
+              value="explorer"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Simulate a Blood Spot search query"
+              placeholder="Search files, apps, ext:pdf, !exclude..."
+            />
+            <span class="spot-chip-static">ALT+SPACE</span>
+          </div>
+          <div id="spot-subhead" class="spot-subhead" hidden>RECENT · LAST TOUCHED ON C:\</div>
+          <ul id="spot-results" class="spot-results" role="listbox" aria-label="Simulated search results"></ul>
+          <div class="spot-footer">
+            <span class="spot-status"><span class="status-dot" aria-hidden="true"></span><span>SAMPLE INDEX</span></span>
+            <span id="spot-stats" role="status"></span>
+          </div>
+        </search>
+      </div>
+    </section>
+
+    <!-- ============ TECHNICAL CHALKBOARD PLATES (FIG. 1–6) ============ -->
+    <section id="plates" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">Inside Blood Spot</p>
+          <h2 class="display-h2">How search works.</h2>
+        </div>
+
+        <figure class="search-trace" aria-label="Animated guide to Blood Spot" hidden>
+          <div class="trace-scenes" role="group" aria-label="Choose an animation">
+            <button type="button" aria-pressed="true">File search</button>
+            <button type="button" aria-pressed="false">Live index</button>
+            <button type="button" aria-pressed="false">Permissions</button>
+          </div>
+          <div class="trace-readout">
+            <span>Query <strong id="trace-query"></strong></span>
+            <span>Matches <strong id="trace-count"></strong></span>
+            <span>Search time <strong id="trace-time"></strong></span>
+            <button type="button" class="trace-play" aria-label="Pause illustration">Ⅱ</button>
+          </div>
+          <canvas class="trace-art" width="1080" height="320" aria-hidden="true"></canvas>
+          <div class="trace-labels">
+            <span>NTFS index</span><span id="trace-mode"></span><span id="trace-file"></span>
+          </div>
+          <div class="trace-controls">
+            <button type="button" data-step="-1" aria-label="Previous step">←</button>
+            <input type="range" min="0" max="5" step="1" value="0" aria-label="Animation step" aria-describedby="trace-help trace-caption">
+            <button type="button" data-step="1" aria-label="Next step">→</button>
+          </div>
+          <p id="trace-help">Click or drag to change steps. Use ← and → on the slider.</p>
+          <figcaption id="trace-caption"><strong></strong> <span></span></figcaption>
+        </figure>
+
+        <div class="tabs-shell">
+          <div class="tablist" role="tablist" aria-label="Technical chalkboard figures">
+            <button type="button" role="tab" id="tab-fig1" aria-controls="panel-fig1" aria-selected="true" tabindex="0">Fig. 1 Architecture</button>
+            <button type="button" role="tab" id="tab-fig2" aria-controls="panel-fig2" aria-selected="false" tabindex="-1">Fig. 2 Benchmarks</button>
+            <button type="button" role="tab" id="tab-fig3" aria-controls="panel-fig3" aria-selected="false" tabindex="-1">Fig. 3 Query Engine</button>
+            <button type="button" role="tab" id="tab-fig4" aria-controls="panel-fig4" aria-selected="false" tabindex="-1">Fig. 4 Startup &amp; USN</button>
+            <button type="button" role="tab" id="tab-fig5" aria-controls="panel-fig5" aria-selected="false" tabindex="-1">Fig. 5 Security</button>
+            <button type="button" role="tab" id="tab-fig6" aria-controls="panel-fig6" aria-selected="false" tabindex="-1">Fig. 6 Controls</button>
+          </div>
+
+          <div class="tabpanels">
+            <div role="tabpanel" id="panel-fig1" aria-labelledby="tab-fig1" tabindex="0">
+              <figure class="plate-frame">
+                <img src="assets/architecture.svg" alt="Fig. 1 — Split-Privilege NTFS Indexing and IPC Model" width="960" height="360" loading="lazy" />
+                <figcaption><strong>Fig. 1.</strong> Elevated read-only <code>indexer.exe</code> talks over a user-SID-locked named pipe (<code>Status</code>, <code>Search</code>, <code>Recent</code>) to the non-elevated Win32 GDI UI.</figcaption>
+              </figure>
+            </div>
+            <div role="tabpanel" id="panel-fig2" aria-labelledby="tab-fig2" hidden="until-found">
+              <figure class="plate-frame">
+                <img src="assets/benchmarks.svg" alt="Fig. 2 — Empirical Memory Footprint and Incremental Query Decay" width="960" height="356" loading="lazy" />
+                <figcaption><strong>Fig. 2.</strong> Idle <code>PrivateWS</code> drops 369 MB → 168.7 MB (D3D12) → 54.7 MB (GDI). Incremental <code>SearchCache</code> narrows <code>e → explo</code> from 34.3 ms down to 0.19 ms.</figcaption>
+              </figure>
+            </div>
+            <div role="tabpanel" id="panel-fig3" aria-labelledby="tab-fig3" hidden="until-found">
+              <figure class="plate-frame">
+                <img src="assets/query-engine.svg" alt="Fig. 3 — Multi-Term Query Pipeline and Frecency Ranking Model" width="960" height="384" loading="lazy" />
+                <figcaption><strong>Fig. 3.</strong> Grammar, <code>u8x32</code> SIMD scan over a single UTF-8 buffer, <code>−400</code> noise penalty, Unicode + typo fallbacks, and <code>LaunchHistory</code> frecency rerank.</figcaption>
+              </figure>
+            </div>
+            <div role="tabpanel" id="panel-fig4" aria-labelledby="tab-fig4" hidden="until-found">
+              <figure class="plate-frame">
+                <img src="assets/startup-lifecycle.svg" alt="Fig. 4 — Cold Scan, Verified Cache and Live USN Lifecycle" width="960" height="372" loading="lazy" />
+                <figcaption><strong>Fig. 4.</strong> Pipe opens in &lt; 5 ms serving <code>ready=false</code>. Verified <code>BSIDX001 v2</code> cache loads in 55 ms (144 ms ready, v0.1.0 benchmark). Zero diffs after 50,000-file churn.</figcaption>
+              </figure>
+            </div>
+            <div role="tabpanel" id="panel-fig5" aria-labelledby="tab-fig5" hidden="until-found">
+              <figure class="plate-frame">
+                <img src="assets/security-boundary.svg" alt="Fig. 5 — Security Boundary, Pipe Allowlist and Cache Integrity" width="960" height="368" loading="lazy" />
+                <figcaption><strong>Fig. 5.</strong> <code>GENERIC_READ</code>-only handle, protected SID DACL, 3-opcode allowlist, explicit <code>/inheritance:r</code> ACLs, and non-elevated <code>ShellExecuteW</code>.</figcaption>
+              </figure>
+            </div>
+            <div role="tabpanel" id="panel-fig6" aria-labelledby="tab-fig6" hidden="until-found">
+              <figure class="plate-frame">
+                <img src="assets/controls-map.svg" alt="Fig. 6 — Keyboard Controls, Index Anatomy and Configuration" width="960" height="348" loading="lazy" />
+                <figcaption><strong>Fig. 6.</strong> Complete hotkey fallback chain, byte-level index anatomy (44.2 B/entry), and <code>config.txt</code> defaults.</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ BENCHMARK TABLES ============ -->
+    <section id="benchmarks" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">EMPIRICAL DATA · WINDOWS 11 x64 · NTFS C:\</p>
+          <h2 class="display-h2">Search benchmarks.</h2>
+          <p class="section-sub">Recorded on Windows 11 (<code>10.0.26300</code>) via Task Manager’s <code>PrivateWS</code> column. Default <code>index_junk=false</code> indexes <code>1,362,441</code> entries (<code>51.4 MB</code> cache).</p>
+        </div>
+
+        <div class="tables-grid">
+          <div tabindex="0" role="region" aria-labelledby="ram-cap" class="table-wrapper">
+            <table class="data-table ram-table">
+              <caption id="ram-cap">Idle Memory Footprint (PrivateWS)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Process / Setup</th>
+                  <th scope="col" class="num">PrivateWS</th>
+                  <th scope="col" class="num">CPU</th>
+                  <th scope="col">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="row-hot">
+                  <th scope="row">Blood Spot (hidden idle)</th>
+                  <td class="num"><strong>54.7 MB</strong></td>
+                  <td class="num">0.00%</td>
+                  <td>52.8 MB indexer + 1.9 MB GDI UI</td>
+                </tr>
+                <tr>
+                  <th scope="row">spotlight.exe (9 rows, IRN)</th>
+                  <td class="num">5.9 MB</td>
+                  <td class="num">—</td>
+                  <td>Real icons, 0 GPU DLLs, 24 modules</td>
+                </tr>
+                <tr>
+                  <th scope="row">spotlight.exe (9 rows, PPR)</th>
+                  <td class="num">5.2 MB</td>
+                  <td class="num">—</td>
+                  <td>Paper light theme</td>
+                </tr>
+                <tr>
+                  <th scope="row">v0.1.0 (pkg/ui D3D12)</th>
+                  <td class="num">168.7 MB</td>
+                  <td class="num">0.00%</td>
+                  <td>Old GPU-backed build (1.75M)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Everything + Flow Launcher</th>
+                  <td class="num">369.0 MB</td>
+                  <td class="num">—</td>
+                  <td>Baseline measured on same PC</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="qry-cap" class="table-wrapper">
+            <table class="data-table query-table">
+              <caption id="qry-cap">Recorded v0.2.x Query Timings (1.36M entries)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Query</th>
+                  <th scope="col" class="num">Hits</th>
+                  <th scope="col" class="num">Server</th>
+                  <th scope="col">#1 Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><code>explo</code></th>
+                  <td class="num">264</td>
+                  <td class="num"><strong>0.19 ms</strong></td>
+                  <td><code>explorer.exe</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>explorer</code></th>
+                  <td class="num">206</td>
+                  <td class="num"><strong>0.41 ms</strong></td>
+                  <td><code>C:\Windows\explorer.exe</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>folder:downloads</code></th>
+                  <td class="num">21</td>
+                  <td class="num">4.15 ms</td>
+                  <td><code>.grok\downloads</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>chrome !dll !browser</code></th>
+                  <td class="num">828</td>
+                  <td class="num">4.47 ms</td>
+                  <td><code>chrome.exe</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>ext:pdf resume</code></th>
+                  <td class="num">67</td>
+                  <td class="num">5.06 ms</td>
+                  <td><code>Resume.pdf</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>windows explorer</code></th>
+                  <td class="num">36</td>
+                  <td class="num">8.22 ms</td>
+                  <td><code>3 - Windows Explorer.lnk</code></td>
+                </tr>
+                <tr>
+                  <th scope="row"><code>chrme</code> (typo)</th>
+                  <td class="num">5</td>
+                  <td class="num">34.39 ms</td>
+                  <td><code>chrome.exe</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ DOWNLOAD & VERIFY ============ -->
+    <section id="install" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">RELEASE v0.2.1 · WINDOWS 10/11 x64 · LOCAL NTFS</p>
+          <h2 class="display-h2">Download &amp; verify.</h2>
+          <p class="section-sub">The installer asks for administrator access so the indexer can read NTFS changes. The search window runs as your user. This release is unsigned, so Windows may show a SmartScreen warning. Compare your download’s SHA-256 with <a href="https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/SHA256SUMS.txt">SHA256SUMS.txt</a> before running it.</p>
+        </div>
+
+        <div class="download-stack">
+          <div class="dl-row">
+            <div class="dl-main">
+              <div class="dl-title">
+                <strong>Windows installer</strong>
+                <span class="tag tag-blood">RECOMMENDED</span>
+              </div>
+              <p class="dl-desc">Choose a theme and start Blood Spot automatically when you sign in.</p>
+              <div class="hash-line">
+                <span class="mono-label">SHA-256</span>
+                <code id="sha-setup">f20cbfc6377aac6ba3a415dc6a5ddac6a66b635f86b82e62d5d6678502c63f4b</code>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="sha-setup" aria-label="Copy installer SHA-256">
+                    <span class="copy-icon" aria-hidden="true">COPY</span>
+                    <span class="check-icon" aria-hidden="true">COPIED</span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+            <a class="btn btn-blood" href="https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-Setup-v0.2.1-win-x64.exe">
+              Setup .exe <span class="btn-meta">2.43 MB</span>
+            </a>
+          </div>
+
+          <div class="dl-row">
+            <div class="dl-main">
+              <div class="dl-title">
+                <strong>Portable Archive</strong>
+                <span class="tag">ZIP</span>
+              </div>
+              <p class="dl-desc">Includes <code>indexer.exe</code>, <code>spotlight.exe</code>, <code>pipe_cli.exe</code>, <code>install.ps1</code>, and <code>uninstall.ps1</code>.</p>
+              <div class="hash-line">
+                <span class="mono-label">SHA-256</span>
+                <code id="sha-zip">c719c36ff4b8b543893206ca52aa27d228f3bb6f5e607c0d267714442ee39af8</code>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="sha-zip" aria-label="Copy portable zip SHA-256">
+                    <span class="copy-icon" aria-hidden="true">COPY</span>
+                    <span class="check-icon" aria-hidden="true">COPIED</span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+            <a class="btn btn-ghost" href="https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-v0.2.1-win-x64.zip">
+              Portable .zip <span class="btn-meta">788 KB</span>
+            </a>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ FAQ ACCORDION ============ -->
+    <section id="faq" class="section" aria-labelledby="faq-heading">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">COMMON QUESTIONS</p>
+          <h2 id="faq-heading" class="display-h2">Frequently asked.</h2>
+        </div>
+
+        <div class="accordion">
+          <details>
+            <summary>Why does Blood Spot ask for Administrator access?</summary>
+            <div class="faq-answer">
+              <p>Windows requires elevation to read the NTFS Master File Table (<code>FSCTL_ENUM_USN_DATA</code>) and USN Change Journal directly. Only the background indexer runs elevated with a read-only handle — it never opens, executes, modifies, or deletes your files. The search window runs strictly as your normal user account and communicates over a named pipe locked to your Windows SID.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Does Blood Spot send any data or telemetry online?</summary>
+            <div class="faq-answer">
+              <p>No. Blood Spot has zero network code, zero analytics, and zero cloud indexing. Your file index, disk cache, and launch history stay completely local on your PC.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Why does Windows SmartScreen warn when I run the installer?</summary>
+            <div class="faq-answer">
+              <p>The current <code>v0.2.1</code> release binaries are unsigned, so Windows SmartScreen may show an "unknown publisher" warning on first run. Before running, verify your download’s SHA-256 hash against <a href="https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA256SUMS.txt</a> published on the GitHub Release page, or build directly from source.</p>
+            </div>
+          </details>
+          <details>
+            <summary>How does Blood Spot compare to Everything and Flow Launcher?</summary>
+            <div class="faq-answer">
+              <p>On the same Windows 11 PC, Everything paired with Flow Launcher used <strong>369 MB</strong> of idle <code>PrivateWS</code> memory. Blood Spot combines the NTFS indexer and native Win32 GDI floating search bar into <strong>54.7 MB</strong> idle (52.8 MB indexer + 1.9 MB hidden UI) with <strong>0.00%</strong> idle CPU and sub-millisecond incremental cached searches.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Does Blood Spot hide other users’ folders and junk files?</summary>
+            <div class="faq-answer">
+              <p>Yes. By default, <code>show_other_users=false</code> filters out other accounts’ private profiles while keeping <code>C:\Users\Public</code> searchable. <code>index_junk=false</code> skips noisy caches and temp trees to keep the index compact (<code>51.4 MB</code>) and results relevant. Both can be changed in <code>config.txt</code>.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>bloodspot.ferric.tech</strong> · Built with Blood · MIT License</div>
+      <div class="footer-links">
+        <a href="https://ferric.tech" target="_blank" rel="noreferrer">ferric.tech</a>
+        <a href="https://github.com/VesperAkshay/blood-spot" target="_blank" rel="noreferrer">Source</a>
+        <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.1" target="_blank" rel="noreferrer">Release v0.2.1</a>
+        <a href="changelog.html">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+  <script src="search-trace.js" defer></script>
+</body>
+</html>

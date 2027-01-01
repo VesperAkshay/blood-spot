@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 368" width="960" height="368" role="img" aria-labelledby="title desc">
+  <title id="title">Fig. 5 — Privilege Boundary, Pipe Allowlist &amp; Cache Integrity</title>
+  <desc id="desc">Green chalkboard white chalk scientific diagram detailing Blood Spot's security boundary: read-only elevated indexer, SID-locked named pipe with strict 3-opcode allowlist, explicit Program Files and ProgramData ACLs, verified BSIDX001 v2 header, and non-elevated ShellExecuteW execution.</desc>
+  <style>
+    .c-serif {
+      fill: #F4F2EC;
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-math {
+      fill: #EAE8E0;
+      font-family: 'Cambria Math', 'Georgia', 'Times New Roman', serif;
+      font-style: italic;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-dim {
+      fill: rgba(244,242,236,0.74);
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-mono {
+      fill: rgba(244,242,236,0.9);
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: fadeChalk 0.55s ease forwards;
+    }
+    .draw {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 2600;
+      stroke-dashoffset: 2600;
+      animation: sketch 1.15s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-mid {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 640;
+      stroke-dashoffset: 640;
+      animation: sketchMid 0.85s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-sm {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: sketchSm 0.45s ease-out forwards;
+    }
+    .wall {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-width: 1.35;
+      stroke-dasharray: 4 7;
+      stroke-linecap: round;
+      opacity: 0;
+      animation: fadeWall 0.7s ease forwards 2.0s;
+    }
+    @keyframes fadeWall { to { opacity: 0.6; } }
+    @keyframes sketch {
+      0% { stroke-dashoffset: 2600; opacity: 0.15; }
+      10% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchMid {
+      0% { stroke-dashoffset: 640; opacity: 0.15; }
+      12% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchSm {
+      0% { stroke-dashoffset: 220; opacity: 0.15; }
+      20% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes fadeChalk {
+      0% { opacity: 0; transform: translateY(2px); }
+      100% { opacity: 0.96; transform: translateY(0); }
+    }
+    .t0 { animation-delay: 0.08s; }
+    .t1 { animation-delay: 0.45s; }
+    .t2 { animation-delay: 0.95s; }
+    .t3 { animation-delay: 1.45s; }
+    .t4 { animation-delay: 1.95s; }
+    .t5 { animation-delay: 2.45s; }
+    .t6 { animation-delay: 2.95s; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-mid, .draw-sm { animation: none; stroke-dashoffset: 0; opacity: 0.92; }
+      .c-serif, .c-math, .c-dim, .c-mono { animation: none; opacity: 0.96; }
+      .wall { animation: none; opacity: 0.6; }
+    }
+  </style>
+
+  <defs>
+    <radialGradient id="greenBoardS" cx="50%" cy="38%" r="78%">
+      <stop offset="0%" stop-color="#254C39"/>
+      <stop offset="58%" stop-color="#1A392A"/>
+      <stop offset="100%" stop-color="#10251B"/>
+    </radialGradient>
+    <filter id="chalkStrokeS" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.06" numOctaves="3" seed="43" result="wob"/>
+      <feDisplacementMap in="SourceGraphic" in2="wob" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.92" numOctaves="2" seed="16" result="gr"/>
+      <feColorMatrix type="matrix" in="gr" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.46 1.15" result="gm"/>
+      <feComposite in="disp" in2="gm" operator="in"/>
+    </filter>
+    <filter id="chalkWriteS" x="-2%" y="-6%" width="104%" height="112%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="2" seed="12" result="tn"/>
+      <feDisplacementMap in="SourceGraphic" in2="tn" scale="0.68" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="eraserDustS">
+      <feTurbulence type="fractalNoise" baseFrequency="0.011 0.022" numOctaves="4" seed="47"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.96  0 0 0 0 0.96  0 0 0 0 0.93  0 0 0 0.095 0"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="368" fill="url(#greenBoardS)"/>
+  <rect x="0" y="0" width="960" height="368" filter="url(#eraserDustS)"/>
+
+  <!-- Curved outer frame & title rule -->
+  <g filter="url(#chalkStrokeS)">
+    <path class="draw t0" stroke-width="1.35" stroke-opacity="0.46"
+          d="M 16 16 Q 480 10 944 17 Q 949 184 942 352 Q 480 358 17 351 Q 11 184 16 16 Z"/>
+    <path class="draw t0" stroke-width="2.0"
+          d="M 32 56 Q 300 52 540 57 T 926 54"/>
+    <!-- Two curved broken dashed privilege walls -->
+    <path class="wall" d="M 318 76 C 315 120 321 168 317 216"/>
+    <path class="wall" d="M 318 232 C 316 250 318 262 317 272"/>
+    <path class="wall" d="M 642 76 C 645 120 639 168 643 216"/>
+    <path class="wall" d="M 642 232 C 644 250 642 262 643 272"/>
+  </g>
+  <g filter="url(#chalkWriteS)">
+    <text class="c-serif t0" x="34" y="43" font-size="18.5" font-weight="700">Fig. 5.  Security Boundary, Pipe Allowlist &amp; Cache Integrity</text>
+    <text class="c-math t0" x="924" y="43" font-size="12.5" text-anchor="end">Invariant: priv(ShellExecuteW) = user</text>
+  </g>
+
+  <!-- Column 1: Elevated Indexer Guarantees -->
+  <g filter="url(#chalkStrokeS)">
+    <path class="draw t1" stroke-width="2.0"
+          d="M 40 94 Q 168 88 294 94 Q 304 99 302 174 Q 304 250 292 256 Q 168 262 40 255 Q 32 249 34 174 Q 32 99 40 94 Z"/>
+    <path class="draw-mid t1" stroke-width="1.2" stroke-opacity="0.55" d="M 46 122 Q 168 119 288 123"/>
+  </g>
+  <g filter="url(#chalkWriteS)">
+    <text class="c-math t1" x="168" y="81" font-size="11.5" text-anchor="middle">Zone I · Elevated (Highest)</text>
+    <text class="c-serif t1" x="168" y="114" font-size="12.5" font-weight="700" text-anchor="middle">indexer.exe Hardening</text>
+    <text class="c-mono t1" x="48" y="142" font-size="9.0">• \\.\C: GENERIC_READ only</text>
+    <text class="c-mono t1" x="48" y="160" font-size="9.0">• No exec / open / write / del</text>
+    <text class="c-mono t1" x="48" y="178" font-size="9.0">• show_other_users = false</text>
+    <text class="c-dim t1" x="58" y="193" font-size="8.6">(C:\Users\Public kept visible)</text>
+    <text class="c-mono t1" x="48" y="213" font-size="9.0">• --stop-file requires --dev</text>
+    <text class="c-mono t1" x="48" y="231" font-size="9.0">• Single allow_ffi pkg: win32/</text>
+    <text class="c-dim t1" x="58" y="246" font-size="8.4">index/ &amp; ipc/ = pure Blood</text>
+  </g>
+
+  <!-- Column 2: Pipe Gate & Allowlist -->
+  <g filter="url(#chalkStrokeS)">
+    <path class="draw t2" stroke-width="2.1"
+          d="M 340 94 Q 480 88 618 94 Q 628 99 626 174 Q 628 250 616 256 Q 480 262 340 255 Q 332 249 334 174 Q 332 99 340 94 Z"/>
+    <path class="draw-mid t2" stroke-width="1.2" stroke-opacity="0.55" d="M 346 122 Q 480 119 612 123"/>
+    <!-- Inner opcode table pill -->
+    <path class="draw-mid t3" stroke-width="1.35" stroke-opacity="0.72"
+          d="M 352 178 Q 480 173 606 178 Q 612 184 610 212 Q 612 240 604 245 Q 480 250 354 245 Q 346 240 348 212 Q 346 184 352 178 Z"/>
+  </g>
+  <g filter="url(#chalkWriteS)">
+    <text class="c-math t2" x="480" y="81" font-size="11.5" text-anchor="middle">Zone II · IPC Gatekeeper</text>
+    <text class="c-serif t2" x="480" y="114" font-size="12.5" font-weight="700" text-anchor="middle">Named Pipe (v1 Protocol)</text>
+    <text class="c-mono t2" x="350" y="139" font-size="8.9">DACL: D:P(A;;GA;;;&lt;USER_SID&gt;)</text>
+    <text class="c-mono t2" x="350" y="155" font-size="8.9">PIPE_REJECT_REMOTE_CLIENTS</text>
+    <text class="c-mono t2" x="350" y="170" font-size="8.9">FILE_FLAG_FIRST_PIPE_INSTANCE</text>
+
+    <text class="c-mono t3" x="480" y="196" font-size="8.9" text-anchor="middle" font-weight="700">1: Status  |  2: Search  |  3: Recent</text>
+    <text class="c-math t3" x="480" y="214" font-size="10.2" text-anchor="middle">opcodes 4..255  ⇒  ERR_BAD_OPCODE</text>
+    <text class="c-dim t3" x="480" y="232" font-size="8.6" text-anchor="middle">req ≤ 1024 B · q ≤ 256 B · hits ≤ 20 · resp ≤ 64 KiB</text>
+  </g>
+
+  <!-- Column 3: Non-Elevated UI Guarantees -->
+  <g filter="url(#chalkStrokeS)">
+    <path class="draw t4" stroke-width="2.0"
+          d="M 664 94 Q 792 88 918 94 Q 928 99 926 174 Q 928 250 916 256 Q 792 262 664 255 Q 656 249 658 174 Q 656 99 664 94 Z"/>
+    <path class="draw-mid t4" stroke-width="1.2" stroke-opacity="0.55" d="M 670 122 Q 792 119 912 123"/>
+  </g>
+  <g filter="url(#chalkWriteS)">
+    <text class="c-math t4" x="792" y="81" font-size="11.5" text-anchor="middle">Zone III · Normal User (Limited)</text>
+    <text class="c-serif t4" x="792" y="114" font-size="12.5" font-weight="700" text-anchor="middle">spotlight.exe Safety</text>
+    <text class="c-mono t4" x="674" y="142" font-size="9.0">• Verifies server PID is</text>
+    <text class="c-dim t4" x="684" y="156" font-size="8.6">elevated AND same user SID</text>
+    <text class="c-mono t4" x="674" y="176" font-size="9.0">• Enter: ShellExecuteW</text>
+    <text class="c-mono t4" x="674" y="194" font-size="9.0">• Ctrl+Enter: SHOpenFolder…</text>
+    <text class="c-dim t4" x="684" y="209" font-size="8.5">raw UTF-16, zero cmd strings</text>
+    <text class="c-mono t4" x="674" y="229" font-size="9.0">• Safe: spaces, &amp;, ", %, UTF-8</text>
+    <text class="c-dim t4" x="684" y="244" font-size="8.4">per-user logon task (2k22c)</text>
+  </g>
+
+  <!-- Bottom strip: Explicit Disk ACLs + BSIDX001 v2 Validation -->
+  <g filter="url(#chalkStrokeS)">
+    <path class="draw t5" stroke-width="1.75"
+          d="M 40 278 Q 252 272 464 278 Q 474 282 472 308 Q 474 334 462 338 Q 252 344 40 338 Q 32 333 34 308 Q 32 283 40 278 Z"/>
+    <path class="draw t5" stroke-width="1.75"
+          d="M 494 278 Q 706 272 918 278 Q 928 282 926 308 Q 928 334 916 338 Q 706 344 494 338 Q 486 333 488 308 Q 486 283 494 278 Z"/>
+  </g>
+  <g filter="url(#chalkWriteS)">
+    <text class="c-serif t5" x="252" y="298" font-size="11.5" font-weight="700" text-anchor="middle">Explicit Disk ACLs (/inheritance:r)</text>
+    <text class="c-mono t5" x="252" y="316" font-size="8.5" text-anchor="middle">C:\Program Files\BloodSpotlight  &amp;  C:\ProgramData\BloodSpotlight</text>
+    <text class="c-math t5" x="252" y="331" font-size="9.6" text-anchor="middle">SYSTEM &amp; Admins: Full  ·  Users: Read &amp; Execute only</text>
+
+    <text class="c-serif t5" x="706" y="298" font-size="11.5" font-weight="700" text-anchor="middle">BSIDX001 v2 Cache Verification (104-byte header)</text>
+    <text class="c-mono t5" x="706" y="316" font-size="8.5" text-anchor="middle">magic · ver=2 · drive · index_junk · vol_serial · root_frn · user</text>
+    <text class="c-math t5" x="706" y="331" font-size="9.6" text-anchor="middle">journal_id · USN bounds · asc 48-bit MFT · H₆₄ checksum (else rescan)</text>
+  </g>
+</svg>
