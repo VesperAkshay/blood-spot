@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 276" width="920" height="276" role="img" aria-labelledby="title desc">
+  <title id="title">Blood Spotlight Architecture — Chalk Animation Preview</title>
+  <desc id="desc">Hand-drawn chalk-on-blackboard animated diagram of Blood Spotlight's split-privilege architecture.</desc>
+  <style>
+    .ink-txt {
+      fill: #F2EFE8;
+      font-family: 'Segoe Print', 'Comic Sans MS', 'Bradley Hand', 'Chalkboard SE', 'IBM Plex Mono', cursive, monospace;
+      opacity: 0;
+      animation: textIn 0.55s ease forwards;
+    }
+    .lead-txt {
+      fill: #BDB7AA;
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: textIn 0.55s ease forwards;
+    }
+    .ox-txt {
+      fill: #EB855F;
+      font-family: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'IBM Plex Mono', monospace;
+      opacity: 0;
+      animation: textIn 0.55s ease forwards;
+    }
+    .pa-txt {
+      fill: #84B8A3;
+      font-family: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'IBM Plex Mono', monospace;
+      opacity: 0;
+      animation: textIn 0.55s ease forwards;
+    }
+
+    /* Sequential hand-drawn chalk stroke reveal */
+    .draw {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 900;
+      stroke-dashoffset: 900;
+      animation: chalkDraw 1.05s cubic-bezier(0.35, 0.05, 0.25, 1) forwards;
+    }
+    .draw-short {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: chalkDrawShort 0.55s ease-out forwards;
+    }
+
+    @keyframes chalkDraw {
+      0%   { stroke-dashoffset: 900; opacity: 0.2; }
+      10%  { opacity: 1; }
+      100% { stroke-dashoffset: 0; opacity: 0.94; }
+    }
+    @keyframes chalkDrawShort {
+      0%   { stroke-dashoffset: 220; opacity: 0.2; }
+      15%  { opacity: 1; }
+      100% { stroke-dashoffset: 0; opacity: 0.95; }
+    }
+    @keyframes textIn {
+      0%   { opacity: 0; transform: translateY(3px); }
+      100% { opacity: 0.95; transform: translateY(0); }
+    }
+
+    /* Looping chalk dust packets along active pipes */
+    .flow {
+      fill: none;
+      stroke-linecap: round;
+      stroke-dasharray: 6 10;
+      opacity: 0;
+      animation: flowIn 0.4s ease forwards 4.9s, flowMove 1.4s linear infinite 4.9s;
+    }
+    @keyframes flowIn { to { opacity: 0.8; } }
+    @keyframes flowMove { to { stroke-dashoffset: -32; } }
+
+    .chalk-pulse {
+      animation: cPulse 2.4s ease-in-out infinite 4.8s;
+      opacity: 0;
+    }
+    @keyframes cPulse {
+      0%, 100% { opacity: 0.95; }
+      50%      { opacity: 0.32; }
+    }
+
+    /* Stagger timings (hand-sketched left -> right -> down) */
+    .d-hdr    { animation-delay: 0.1s; }
+    .d-n1     { animation-delay: 0.45s; }
+    .d-n1-t   { animation-delay: 0.95s; }
+    .d-w1     { animation-delay: 1.35s; }
+    .d-n2     { animation-delay: 1.65s; }
+    .d-n2-t   { animation-delay: 2.15s; }
+    .d-pipe   { animation-delay: 2.55s; }
+    .d-pipe-t { animation-delay: 2.95s; }
+    .d-n3     { animation-delay: 3.15s; }
+    .d-n3-t   { animation-delay: 3.65s; }
+    .d-w3     { animation-delay: 4.05s; }
+    .d-n4     { animation-delay: 4.25s; }
+    .d-n4-t   { animation-delay: 4.75s; }
+    .d-inv    { animation-delay: 4.55s; }
+    .d-inv-t  { animation-delay: 5.05s; }
+
+    /* Respect reduced motion */
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-short { animation: none; stroke-dashoffset: 0; opacity: 0.95; }
+      .ink-txt, .lead-txt, .ox-txt, .pa-txt { animation: none; opacity: 0.95; }
+      .flow, .chalk-pulse { animation: none; opacity: 0.85; }
+    }
+  </style>
+
+  <defs>
+    <!-- Blackboard gradient -->
+    <radialGradient id="slateBg" cx="48%" cy="42%" r="72%">
+      <stop offset="0%" stop-color="#22201E"/>
+      <stop offset="68%" stop-color="#171614"/>
+      <stop offset="100%" stop-color="#100F0E"/>
+    </radialGradient>
+
+    <!-- Hand-drawn chalk wobble & dusty edge texture -->
+    <filter id="chalk" x="-4%" y="-4%" width="108%" height="108%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.045 0.055" numOctaves="3" seed="7" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.1" xChannelSelector="R" yChannelSelector="G" result="wobbly"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="11" result="grain"/>
+      <feColorMatrix type="matrix" in="grain" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.45 1.12" result="grainAlpha"/>
+      <feComposite in="wobbly" in2="grainAlpha" operator="in"/>
+    </filter>
+
+    <!-- Softer wobble for chalk text -->
+    <filter id="chalkText" x="-2%" y="-5%" width="104%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.55" numOctaves="2" seed="3" result="tnoise"/>
+      <feDisplacementMap in="SourceGraphic" in2="tnoise" scale="0.75" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+
+    <!-- Subtle erased-chalk dust haze on blackboard -->
+    <filter id="dust">
+      <feTurbulence type="fractalNoise" baseFrequency="0.015 0.03" numOctaves="4" seed="21"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.92  0 0 0 0 0.90  0 0 0 0 0.85  0 0 0 0.075 0"/>
+    </filter>
+  </defs>
+
+  <!-- Blackboard surface + dust smudge -->
+  <rect x="0" y="0" width="920" height="276" fill="url(#slateBg)"/>
+  <rect x="0" y="0" width="920" height="276" filter="url(#dust)"/>
+  <!-- Hand-drawn outer chalk border -->
+  <g filter="url(#chalk)">
+    <path class="draw d-hdr" stroke="#5A564E" stroke-width="1.6"
+          d="M 8 10 L 912 9 L 911 267 L 9 266 Z"/>
+    <!-- Top dusty oxide chalk rule -->
+    <path class="draw d-hdr" stroke="#EB855F" stroke-width="3.0"
+          d="M 24 44 L 448 43 L 896 44"/>
+  </g>
+
+  <!-- Header -->
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-hdr" x="28" y="31" font-size="14" font-weight="700" letter-spacing="1.2">SPLIT-PRIVILEGE ARCHITECTURE</text>
+    <text class="lead-txt d-hdr" x="892" y="31" font-size="10.5" text-anchor="end" letter-spacing="1.1">v0.2.0 · SINGLE ALLOW_FFI WIN32 PKG</text>
+  </g>
+
+  <!-- Node 1: NTFS Volume -->
+  <g filter="url(#chalk)">
+    <path class="draw d-n1" stroke="#E9E5DD" stroke-width="2.2"
+          d="M 28 66 L 194 65 L 195 168 L 27 169 Z"/>
+    <path class="draw-short d-n1" stroke="#BDB7AA" stroke-width="3.2"
+          d="M 32 71 L 190 70"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-n1-t" x="42" y="92" font-size="13.5" font-weight="700">NTFS Volume (C:\)</text>
+    <text class="lead-txt d-n1-t" x="42" y="114" font-size="10">FSCTL_ENUM_USN_DATA</text>
+    <text class="lead-txt d-n1-t" x="42" y="130" font-size="10">FSCTL_READ_USN_JOURNAL</text>
+    <text class="pa-txt d-n1-t" x="42" y="155" font-size="10.5" font-weight="700">GENERIC_READ ONLY</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <g filter="url(#chalk)">
+    <path class="draw-short d-w1" stroke="#EB855F" stroke-width="2.2" d="M 196 117 L 246 116"/>
+    <path class="draw-short d-w1" stroke="#EB855F" stroke-width="2.2" d="M 236 110 L 247 116 L 236 123"/>
+    <path class="flow" stroke="#EB855F" stroke-width="1.8" d="M 198 117 L 244 116"/>
+  </g>
+
+  <!-- Node 2: indexer.exe (Admin, oxide chalk) -->
+  <g filter="url(#chalk)">
+    <path class="draw d-n2" stroke="#EB855F" stroke-width="2.4"
+          d="M 252 65 L 486 66 L 485 169 L 251 168 Z"/>
+    <path class="draw-short d-n2" stroke="#EB855F" stroke-width="3.4"
+          d="M 256 71 L 481 71"/>
+    <circle class="chalk-pulse" cx="268" cy="87" r="4" fill="#EB855F"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-n2-t" x="280" y="92" font-size="14" font-weight="700">indexer.exe</text>
+    <text class="ox-txt d-n2-t" x="472" y="91" font-size="9.5" text-anchor="end" font-weight="700">ADMIN</text>
+    <text class="lead-txt d-n2-t" x="266" y="114" font-size="10">Contiguous UTF-8 buffer</text>
+    <text class="lead-txt d-n2-t" x="266" y="129" font-size="10">48-bit MFT bsearch · SIMD</text>
+    <text class="lead-txt d-n2-t" x="266" y="143" font-size="10">index_junk=false · RecentRing</text>
+    <text class="ink-txt d-n2-t" x="266" y="160" font-size="10.5">52.8 MB · 0.00% CPU</text>
+  </g>
+
+  <!-- Named Pipe bridge -->
+  <g filter="url(#chalk)">
+    <path class="draw-short d-pipe" stroke="#84B8A3" stroke-width="2.2" d="M 488 117 L 593 117"/>
+    <path class="draw-short d-pipe" stroke="#84B8A3" stroke-width="2.2" d="M 583 110 L 594 117 L 583 124"/>
+    <path class="draw-short d-pipe" stroke="#EB855F" stroke-width="2.2" d="M 498 110 L 487 117 L 498 124"/>
+    <path class="flow" stroke="#F2EFE8" stroke-width="1.6" d="M 494 117 L 588 117"/>
+    <!-- Pipe badge sketch -->
+    <path class="draw-short d-pipe" stroke="#E9E5DD" stroke-width="1.6"
+          d="M 499 72 L 583 71 L 584 103 L 498 104 Z"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-pipe-t" x="541" y="85" font-size="9.5" text-anchor="middle" font-weight="700">NAMED PIPE</text>
+    <text class="pa-txt d-pipe-t" x="541" y="98" font-size="8.5" text-anchor="middle">SID DACL</text>
+    <text class="lead-txt d-pipe-t" x="541" y="137" font-size="8.5" text-anchor="middle">Status|Search|Recent</text>
+    <text class="ox-txt d-pipe-t" x="541" y="150" font-size="8.5" text-anchor="middle" font-weight="700">NO EXEC / WRITE</text>
+  </g>
+
+  <!-- Node 3: spotlight.exe (Normal user, patina chalk) -->
+  <g filter="url(#chalk)">
+    <path class="draw d-n3" stroke="#84B8A3" stroke-width="2.4"
+          d="M 598 66 L 892 65 L 893 168 L 597 169 Z"/>
+    <path class="draw-short d-n3" stroke="#84B8A3" stroke-width="3.4"
+          d="M 602 71 L 888 71"/>
+    <circle class="chalk-pulse" cx="614" cy="87" r="4" fill="#84B8A3"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-n3-t" x="626" y="92" font-size="14" font-weight="700">spotlight.exe</text>
+    <text class="pa-txt d-n3-t" x="878" y="91" font-size="9.5" text-anchor="end" font-weight="700">NORMAL USER</text>
+    <text class="lead-txt d-n3-t" x="612" y="114" font-size="10">Native Win32 GDI · 0 GPU DLLs</text>
+    <text class="lead-txt d-n3-t" x="612" y="129" font-size="10">Off-thread HICON (60-slot LRU)</text>
+    <text class="lead-txt d-n3-t" x="612" y="143" font-size="10">Frecency history + ShellExecuteW</text>
+    <text class="ink-txt d-n3-t" x="612" y="160" font-size="10.5">1.9 MB hidden · 5.9 MB w/ rows</text>
+  </g>
+
+  <!-- Vertical arrow Indexer <-> Cache -->
+  <g filter="url(#chalk)">
+    <path class="draw-short d-w3" stroke="#EB855F" stroke-width="2.2" d="M 369 170 L 369 200"/>
+    <path class="draw-short d-w3" stroke="#EB855F" stroke-width="2.2" d="M 363 191 L 369 201 L 375 191"/>
+  </g>
+
+  <!-- Node 4: Cache -->
+  <g filter="url(#chalk)">
+    <path class="draw d-n4" stroke="#E9E5DD" stroke-width="2.0"
+          d="M 252 204 L 640 203 L 641 252 L 251 253 Z"/>
+    <path class="draw-short d-n4" stroke="#BDB7AA" stroke-width="3.2"
+          d="M 256 208 L 256 248"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ink-txt d-n4-t" x="268" y="224" font-size="11.5" font-weight="700">C:\ProgramData\BloodSpotlight\index.bin</text>
+    <text class="pa-txt d-n4-t" x="626" y="224" font-size="10" text-anchor="end" font-weight="700">55 ms LOAD</text>
+    <text class="lead-txt d-n4-t" x="268" y="242" font-size="9.5">BSIDX001 v2 · 51.4 MB · recent.bin · 64-bit Checksum</text>
+  </g>
+
+  <!-- Security Invariant callout with hand-drawn double underline -->
+  <g filter="url(#chalk)">
+    <path class="draw d-inv" stroke="#EB855F" stroke-width="1.8"
+          d="M 664 204 L 892 205 L 891 252 L 663 253 Z"/>
+    <path class="draw-short d-inv-t" stroke="#EB855F" stroke-width="1.6"
+          d="M 678 245 Q 765 242 848 246"/>
+  </g>
+  <g filter="url(#chalkText)">
+    <text class="ox-txt d-inv-t" x="678" y="222" font-size="9.5" font-weight="700" letter-spacing="0.8">SECURITY INVARIANT</text>
+    <text class="ink-txt d-inv-t" x="678" y="239" font-size="11">UI never runs elevated.</text>
+  </g>
+</svg>

@@ -1,0 +1,329 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">Fig. 1 — Scientific Chalkboard Architecture Diagram</title>
+  <desc id="desc">Classic green chalkboard, pure white chalk, scientific research paper aesthetic using hand-drawn curved Bézier lines and sequential draw-in animation.</desc>
+  <style>
+    .c-serif {
+      fill: #F4F2EC;
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-math {
+      fill: #EAE8E0;
+      font-family: 'Cambria Math', 'Georgia', 'Times New Roman', serif;
+      font-style: italic;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-dim {
+      fill: rgba(244,242,236,0.72);
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-mono {
+      fill: rgba(244,242,236,0.88);
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: fadeChalk 0.55s ease forwards;
+    }
+
+    .draw {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 1200;
+      stroke-dashoffset: 1200;
+      animation: sketch 1.15s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-mid {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 520;
+      stroke-dashoffset: 520;
+      animation: sketchMid 0.78s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-sm {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 180;
+      stroke-dashoffset: 180;
+      animation: sketchSm 0.45s ease-out forwards;
+    }
+
+    @keyframes sketch {
+      0%   { stroke-dashoffset: 1200; opacity: 0.15; }
+      10%  { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchMid {
+      0%   { stroke-dashoffset: 520; opacity: 0.15; }
+      12%  { opacity: 0.95; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchSm {
+      0%   { stroke-dashoffset: 180; opacity: 0.15; }
+      20%  { opacity: 0.95; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes fadeChalk {
+      0%   { opacity: 0; transform: translateY(2px); }
+      100% { opacity: 0.96; transform: translateY(0); }
+    }
+
+    /* Ambient drifting chalk dashes along curved signal paths */
+    .flow {
+      fill: none;
+      stroke: #FFFFFF;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-dasharray: 5 11;
+      opacity: 0;
+      animation: flowIn 0.5s ease forwards 5.6s, flowRun 1.7s linear infinite 5.6s;
+    }
+    @keyframes flowIn { to { opacity: 0.72; } }
+    @keyframes flowRun { to { stroke-dashoffset: -32; } }
+
+    .wall {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-width: 1.35;
+      stroke-dasharray: 4 7;
+      stroke-linecap: round;
+      opacity: 0;
+      animation: fadeWall 0.7s ease forwards 2.9s;
+    }
+    @keyframes fadeWall { to { opacity: 0.62; } }
+
+    /* Sequential lecture-style timing */
+    .t0 { animation-delay: 0.08s; }
+    .t1 { animation-delay: 0.45s; }
+    .t2 { animation-delay: 1.00s; }
+    .t3 { animation-delay: 1.45s; }
+    .t4 { animation-delay: 1.90s; }
+    .t5 { animation-delay: 2.35s; }
+    .t6 { animation-delay: 2.75s; }
+    .t7 { animation-delay: 3.15s; }
+    .t8 { animation-delay: 3.60s; }
+    .t9 { animation-delay: 4.05s; }
+    .t10 { animation-delay: 4.45s; }
+    .t11 { animation-delay: 4.85s; }
+    .t12 { animation-delay: 5.25s; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-mid, .draw-sm { animation: none; stroke-dashoffset: 0; opacity: 0.92; }
+      .c-serif, .c-math, .c-dim, .c-mono { animation: none; opacity: 0.96; }
+      .flow { animation: none; opacity: 0.7; }
+    }
+  </style>
+
+  <defs>
+    <!-- Authentic matte forest-green chalkboard -->
+    <radialGradient id="greenBoard" cx="46%" cy="38%" r="76%">
+      <stop offset="0%" stop-color="#254C39"/>
+      <stop offset="58%" stop-color="#1A392A"/>
+      <stop offset="100%" stop-color="#10251B"/>
+    </radialGradient>
+
+    <!-- Chalk stroke roughness + dusty micro-grain -->
+    <filter id="chalkStroke" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.06" numOctaves="3" seed="14" result="wob"/>
+      <feDisplacementMap in="SourceGraphic" in2="wob" scale="2.4" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.92" numOctaves="2" seed="9" result="gr"/>
+      <feColorMatrix type="matrix" in="gr" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.48 1.15" result="gm"/>
+      <feComposite in="disp" in2="gm" operator="in"/>
+    </filter>
+
+    <!-- Gentle wobble for chalk writing -->
+    <filter id="chalkWrite" x="-2%" y="-6%" width="104%" height="112%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="2" seed="5" result="tn"/>
+      <feDisplacementMap in="SourceGraphic" in2="tn" scale="0.7" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+
+    <!-- Soft chalk-eraser dust clouds -->
+    <filter id="eraserDust">
+      <feTurbulence type="fractalNoise" baseFrequency="0.011 0.022" numOctaves="4" seed="27"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.96  0 0 0 0 0.96  0 0 0 0 0.93  0 0 0 0.095 0"/>
+    </filter>
+
+    <!-- Extra-soft diagonal wipe texture -->
+    <filter id="chalkWipe">
+      <feTurbulence type="fractalNoise" baseFrequency="0.006 0.04" numOctaves="3" seed="42"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 0.97  0 0 0 0.045 0"/>
+    </filter>
+  </defs>
+
+  <!-- Green chalkboard background + layered chalk-eraser smudges -->
+  <rect x="0" y="0" width="960" height="360" fill="url(#greenBoard)"/>
+  <rect x="0" y="0" width="960" height="360" filter="url(#eraserDust)"/>
+  <rect x="0" y="0" width="960" height="360" filter="url(#chalkWipe)"/>
+
+  <!-- Subtle hand-drawn curved outer frame + header rule (no straight lines!) -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw t0" stroke-width="1.35" stroke-opacity="0.45"
+          d="M 16 18 Q 480 12 944 19 Q 949 180 942 342 Q 480 348 17 341 Q 11 180 16 18 Z"/>
+    <!-- Curved figure underline -->
+    <path class="draw t0" stroke-width="2.1"
+          d="M 32 58 Q 280 54 510 59 T 926 56"/>
+  </g>
+
+  <!-- Paper Title & Figure Reference -->
+  <g filter="url(#chalkWrite)">
+    <text class="c-serif t0" x="34" y="45" font-size="18.5" font-weight="700" letter-spacing="0.4">Fig. 1.  Split-Privilege NTFS Indexing &amp; IPC Model</text>
+    <text class="c-math t0" x="924" y="45" font-size="13.5" text-anchor="end">n = 1.36 × 10⁶ entries  ·  Blood v0.0.28</text>
+  </g>
+
+  <!-- (a) NTFS Volume — hand-drawn organic curved cylinder/sketch box -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw t1" stroke-width="2.1"
+          d="M 46 122 C 42 106 188 104 192 121 C 197 137 44 139 46 122 Z"/>
+    <path class="draw t1" stroke-width="2.0"
+          d="M 46 123 C 43 158 44 194 48 214 C 54 232 184 232 190 212 C 195 190 194 156 192 121"/>
+    <!-- Subtle curved platter groove -->
+    <path class="draw-sm t1" stroke-width="1.2" stroke-opacity="0.6"
+          d="M 52 152 Q 119 164 186 151"/>
+    <!-- Label (a) circled -->
+    <path class="draw-sm t2" stroke-width="1.2"
+          d="M 53 96 C 46 84 68 79 71 91 C 74 103 55 107 53 96 Z"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t2" x="62" y="96" font-size="12" text-anchor="middle">a</text>
+    <text class="c-serif t2" x="82" y="96" font-size="13" font-weight="700">NTFS Volume (C:\)</text>
+    <text class="c-mono t2" x="60" y="179" font-size="9.5">MFT · ENUM_USN</text>
+    <text class="c-mono t2" x="60" y="196" font-size="9.5">ΔUSN Change Log</text>
+    <text class="c-math t2" x="60" y="216" font-size="11.5">access = READ only</text>
+  </g>
+
+  <!-- Curved arc (a) -> (b) -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw-mid t3" stroke-width="2.0"
+          d="M 196 156 C 224 128 248 124 276 146"/>
+    <path class="draw-sm t3" stroke-width="2.0"
+          d="M 264 146 Q 272 146 277 147 Q 273 140 271 134"/>
+    <path class="flow" d="M 198 154 C 224 129 248 126 274 144"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t3" x="236" y="118" font-size="11.5" text-anchor="middle">Δr(t)</text>
+  </g>
+
+  <!-- (b) indexer.exe — hand-drawn curved rounded-blob frame (dashed inner boundary = elevated zone) -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw t4" stroke-width="2.2"
+          d="M 288 104 Q 402 96 512 106 Q 528 110 526 164 Q 528 220 510 226 Q 400 234 288 225 Q 274 221 276 164 Q 274 109 288 104 Z"/>
+    <!-- Curved chalk double-stroke emphasis across top -->
+    <path class="draw-mid t4" stroke-width="1.3" stroke-opacity="0.65"
+          d="M 294 111 Q 402 104 508 112"/>
+    <!-- Circled (b) -->
+    <path class="draw-sm t5" stroke-width="1.2"
+          d="M 288 89 C 282 77 303 72 307 84 C 310 95 291 99 288 89 Z"/>
+    <!-- Hand-drawn curved divider inside box -->
+    <path class="draw-mid t5" stroke-width="1.15" stroke-opacity="0.55"
+          d="M 294 134 Q 401 130 506 136"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t5" x="297" y="89" font-size="12" text-anchor="middle">b</text>
+    <text class="c-serif t5" x="316" y="89" font-size="13" font-weight="700">Elevated Indexer</text>
+    <text class="c-math t5" x="514" y="89" font-size="11" text-anchor="end">priv = admin</text>
+
+    <text class="c-serif t5" x="401" y="126" font-size="13.5" font-weight="700" text-anchor="middle">indexer.exe</text>
+    <text class="c-mono t5" x="294" y="156" font-size="9.8">• Single UTF-8 names buf</text>
+    <text class="c-mono t5" x="294" y="174" font-size="9.8">• 48-bit MFT bsearch</text>
+    <text class="c-mono t5" x="294" y="192" font-size="9.8">• SIMD + SearchCache</text>
+    <text class="c-math t5" x="401" y="214" font-size="12" text-anchor="middle">M_idx = 52.8 MB,  CPU ≈ 0%</text>
+  </g>
+
+  <!-- Sweeping S-curve IPC bridge (b) <-> (c) with hand-drawn security loop -->
+  <g filter="url(#chalkStroke)">
+    <!-- Upper forward curve (query) -->
+    <path class="draw-mid t6" stroke-width="2.0"
+          d="M 529 144 C 570 112 612 112 652 142"/>
+    <path class="draw-sm t6" stroke-width="2.0"
+          d="M 641 141 Q 648 142 653 143 Q 650 136 648 131"/>
+    <!-- Lower return curve (results) -->
+    <path class="draw-mid t6" stroke-width="2.0"
+          d="M 652 186 C 612 216 570 216 529 184"/>
+    <path class="draw-sm t6" stroke-width="2.0"
+          d="M 541 185 Q 533 184 528 183 Q 532 190 534 195"/>
+    <!-- Hand-drawn dashed privilege wall curve (broken cleanly around center labels) -->
+    <path class="wall" d="M 592 78 C 589 85 589 90 590 94"/>
+    <path class="wall" d="M 591 114 C 590 128 591 138 591 148"/>
+    <path class="wall" d="M 592 186 C 592 197 591 206 591 214"/>
+    <path class="wall" d="M 590 236 C 589 242 589 246 589 252"/>
+    <path class="flow" d="M 531 144 C 570 114 612 114 650 142"/>
+    <path class="flow" d="M 650 186 C 612 214 570 214 531 184"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t6" x="591" y="106" font-size="11.5" text-anchor="middle">Named Pipe (SID DACL)</text>
+    <text class="c-mono t6" x="591" y="164" font-size="8.6" text-anchor="middle">Status | Search</text>
+    <text class="c-mono t6" x="591" y="176" font-size="8.6" text-anchor="middle">| Recent</text>
+    <text class="c-math t6" x="591" y="229" font-size="10.5" text-anchor="middle">¬exec, ¬write</text>
+  </g>
+
+  <!-- (c) spotlight.exe — hand-drawn curved frame -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw t7" stroke-width="2.2"
+          d="M 668 104 Q 786 96 898 105 Q 914 111 912 164 Q 914 220 896 226 Q 784 234 666 225 Q 652 219 654 164 Q 652 110 668 104 Z"/>
+    <path class="draw-mid t7" stroke-width="1.3" stroke-opacity="0.65"
+          d="M 674 111 Q 784 104 894 112"/>
+    <path class="draw-mid t8" stroke-width="1.15" stroke-opacity="0.55"
+          d="M 674 134 Q 784 130 892 136"/>
+    <!-- Circled (c) -->
+    <path class="draw-sm t8" stroke-width="1.2"
+          d="M 668 89 C 662 77 683 72 687 84 C 690 95 671 99 668 89 Z"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t8" x="677" y="89" font-size="12" text-anchor="middle">c</text>
+    <text class="c-serif t8" x="696" y="89" font-size="13" font-weight="700">Search Interface</text>
+    <text class="c-math t8" x="902" y="89" font-size="11" text-anchor="end">priv = user</text>
+
+    <text class="c-serif t8" x="783" y="126" font-size="13.5" font-weight="700" text-anchor="middle">spotlight.exe</text>
+    <text class="c-mono t8" x="674" y="156" font-size="9.8">• Pure Win32 GDI (0 GPU)</text>
+    <text class="c-mono t8" x="674" y="174" font-size="9.8">• 60-slot HICON LRU</text>
+    <text class="c-mono t8" x="674" y="192" font-size="9.8">• Frecency + ShellExecW</text>
+    <text class="c-math t8" x="783" y="214" font-size="12" text-anchor="middle">M_ui = 1.9 MB  (idle)</text>
+  </g>
+
+  <!-- Curved feedback/cache arc down from (b) to (d) -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw-mid t9" stroke-width="1.9"
+          d="M 358 230 C 344 252 346 270 368 278"/>
+    <path class="draw-sm t9" stroke-width="1.9"
+          d="M 357 281 Q 364 280 370 278 Q 363 272 359 268"/>
+  </g>
+
+  <!-- (d) Verified Disk Cache — curved underline pill -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw t10" stroke-width="1.9"
+          d="M 384 260 Q 508 253 632 260 Q 644 264 642 290 Q 644 316 630 321 Q 508 327 386 320 Q 372 315 374 290 Q 372 265 384 260 Z"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-serif t10" x="508" y="283" font-size="12" font-weight="700" text-anchor="middle">index.bin  &amp;  recent.bin  (BSIDX001 v2)</text>
+    <text class="c-math t10" x="508" y="303" font-size="11.2" text-anchor="middle">51.4 MB  ·  H₆₄ verified  ·  t_load = 55 ms</text>
+  </g>
+
+  <!-- Curved curly brace summarizing total RAM equation on bottom-left -->
+  <g filter="url(#chalkStroke)">
+    <path class="draw-mid t11" stroke-width="1.5"
+          d="M 46 268 Q 48 256 112 256 Q 178 256 196 248 Q 214 256 278 256 Q 332 256 334 268"/>
+    <!-- Curved hand-drawn chalk loop highlighting the final equation -->
+    <path class="draw t12" stroke-width="1.7"
+          d="M 672 276 C 674 252 908 252 910 282 C 912 312 674 322 668 294 C 664 278 684 268 708 266"/>
+  </g>
+  <g filter="url(#chalkWrite)">
+    <text class="c-math t11" x="190" y="286" font-size="12" text-anchor="middle">Δt_inc = 0.19 ms  (e → explo)</text>
+    <text class="c-dim t11" x="190" y="307" font-size="10.5" text-anchor="middle">vs. 369 MB baseline  (−85.2%)</text>
+
+    <text class="c-math t12" x="790" y="283" font-size="13.5" font-weight="700" text-anchor="middle">M_total = 54.7 MB</text>
+    <text class="c-dim t12" x="790" y="302" font-size="10" text-anchor="middle">Theorem: UI never elevates</text>
+  </g>
+
+  <!-- Footer scholarly caption -->
+  <g filter="url(#chalkWrite)">
+    <text class="c-dim t12" x="480" y="335" font-size="9.5" text-anchor="middle" letter-spacing="0.4">Measured on Windows 11 x86-64 · Local NTFS C:\ · Idle CPU = 0.00% · Zero external dependencies</text>
+  </g>
+</svg>

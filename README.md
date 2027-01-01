@@ -3,21 +3,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-D94E28?style=flat-square&labelColor=1F1E1C" alt="Release v0.2.0"/></a>
-  <a href="https://github.com/VesperAkshay/blood-spot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VesperAkshay/blood-spot/ci.yml?branch=main&style=flat-square&labelColor=1F1E1C&color=6A9985&label=windows%20ci" alt="Windows CI"/></a>
-  <img src="https://img.shields.io/badge/blood-0.0.28%20pinned-E0784F?style=flat-square&labelColor=1F1E1C" alt="Blood 0.0.28 pinned"/>
-  <img src="https://img.shields.io/badge/tests-58%2F58%20passed-6A9985?style=flat-square&labelColor=1F1E1C" alt="58/58 tests passed"/>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-A39C90?style=flat-square&labelColor=1F1E1C" alt="Windows 10/11 x64"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E9E5DD?style=flat-square&labelColor=1F1E1C" alt="MIT License"/></a>
+  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-1A392A?style=flat-square&labelColor=10251B&color=F4F2EC" alt="Release v0.2.0"/></a>
+  <a href="https://github.com/VesperAkshay/blood-spot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VesperAkshay/blood-spot/ci.yml?branch=main&style=flat-square&labelColor=10251B&color=254C39&label=windows%20ci" alt="Windows CI"/></a>
+  <img src="https://img.shields.io/badge/blood-0.0.28%20pinned-254C39?style=flat-square&labelColor=10251B" alt="Blood 0.0.28 pinned"/>
+  <img src="https://img.shields.io/badge/tests-58%2F58%20passed-254C39?style=flat-square&labelColor=10251B" alt="58/58 tests passed"/>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-254C39?style=flat-square&labelColor=10251B" alt="Windows 10/11 x64"/>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-254C39?style=flat-square&labelColor=10251B" alt="MIT License"/></a>
 </p>
 
 <p align="center">
   <strong>Native Windows 10/11 floating file search bar written from scratch in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br/>
   Zero external dependencies · No Everything SDK · No WSL · No Electron · No WebView · Split-privilege by design.
-</p>
-
-<p align="center">
-  <img src="assets/demo.gif" alt="Blood Spotlight v0.2.0 10-second demo: hotkey, RECENT, incremental explorer, chrme typo fix, windows explorer multi-term AND, open" width="820"/>
 </p>
 
 > **Before You Install**
@@ -36,18 +32,6 @@
 - **Real Windows icons, off the UI thread:** Native Win32 `SHGetFileInfoW` icons cached cleanly with full text editing (`Space`, `Backspace`, `Ctrl+A`, `Ctrl+V`, `Ctrl+Backspace`, caret navigation, and IME support).
 - **`ferric.tech` design language:** Sharp `0px` foundry geometry, `IRN` (Iron dark, default) and `PPR` (Paper light) themes, dynamic window height, single-line middle-ellipsized paths, and `Alt+1..9` direct launch.
 - **Split-privilege security:** Elevated indexer accepts **only** `Status` and `Search` over a user-SID-only named pipe; opening and revealing files always run in the **non-elevated UI** via `ShellExecuteW` / `SHOpenFolderAndSelectItems`.
-
----
-
-## Screenshots
-
-| **Iron Dark (`IRN`) — `explorer`** | **Iron Dark (`IRN`) — `terminal` (`SYS` apps)** |
-| :---: | :---: |
-| ![Iron dark theme showing explorer results and Win32 icons](assets/screenshots/irn-explorer.png) | ![Iron dark theme showing built-in Windows Terminal, CMD, and PowerShell](assets/screenshots/irn-terminal.png) |
-
-| **Paper Light (`PPR`) — `chrome`** | **Compact Empty Bar (`IRN`)** |
-| :---: | :---: |
-| ![Paper light theme showing chrome results and oxide ALT+1 chip](assets/screenshots/ppr-chrome.png) | ![Compact empty search bar showing 1,750,173 indexed entries](assets/screenshots/irn-empty.png) |
 
 ---
 

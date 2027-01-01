@@ -1,96 +1,243 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 296" width="920" height="296" role="img" aria-labelledby="title desc">
-  <title id="title">Blood Spotlight v0.2.0 Benchmarks</title>
-  <desc id="desc">Measured idle RAM, startup time, and query latency on 1,362,441 NTFS entries on Windows 11.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 356" width="960" height="356" role="img" aria-labelledby="title desc">
+  <title id="title">Fig. 2 — Measured Memory Footprint and Query Latency Curves</title>
+  <desc id="desc">Green chalkboard white chalk scientific research plot comparing idle RAM (369 MB vs 54.7 MB) and showing the incremental search latency decay curve from 34.3 ms down to 0.19 ms.</desc>
   <style>
-    .bg { fill: #161514; }
-    .surface { fill: #1F1E1C; stroke: rgba(233,229,221,0.14); stroke-width: 1; }
-    .ink { fill: #E9E5DD; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
-    .lead { fill: #A39C90; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
-    .ox { fill: #E0784F; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
-    .pa { fill: #6A9985; font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace; }
-    .bar-bg { fill: rgba(233,229,221,0.07); }
-    .bar { transform-box: fill-box; transform-origin: left center; animation: grow 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-    @keyframes grow {
-      from { transform: scaleX(0); }
-      to { transform: scaleX(1); }
+    .c-serif {
+      fill: #F4F2EC;
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-math {
+      fill: #EAE8E0;
+      font-family: 'Cambria Math', 'Georgia', 'Times New Roman', serif;
+      font-style: italic;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-dim {
+      fill: rgba(244,242,236,0.74);
+      font-family: 'Cambria', 'Georgia', 'Times New Roman', serif;
+      opacity: 0;
+      animation: fadeChalk 0.6s ease forwards;
+    }
+    .c-mono {
+      fill: rgba(244,242,236,0.88);
+      font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+      opacity: 0;
+      animation: fadeChalk 0.55s ease forwards;
+    }
+    .draw {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 2600;
+      stroke-dashoffset: 2600;
+      animation: sketch 1.2s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-mid {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 620;
+      stroke-dashoffset: 620;
+      animation: sketchMid 0.9s cubic-bezier(0.32, 0.04, 0.22, 1) forwards;
+    }
+    .draw-sm {
+      fill: none;
+      stroke: #F4F2EC;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: sketchSm 0.5s ease-out forwards;
+    }
+    .hatch {
+      fill: none;
+      stroke: rgba(244,242,236,0.42);
+      stroke-width: 1.1;
+      stroke-linecap: round;
+      opacity: 0;
+      animation: fadeChalk 0.7s ease forwards;
+    }
+    .pt {
+      fill: #F4F2EC;
+      opacity: 0;
+      animation: fadeChalk 0.4s ease forwards;
+    }
+    @keyframes sketch {
+      0% { stroke-dashoffset: 2600; opacity: 0.15; }
+      10% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchMid {
+      0% { stroke-dashoffset: 620; opacity: 0.15; }
+      12% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.92; }
+    }
+    @keyframes sketchSm {
+      0% { stroke-dashoffset: 220; opacity: 0.15; }
+      20% { opacity: 0.94; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes fadeChalk {
+      0% { opacity: 0; }
+      100% { opacity: 0.95; }
+    }
+    .t0 { animation-delay: 0.08s; }
+    .t1 { animation-delay: 0.45s; }
+    .t2 { animation-delay: 1.00s; }
+    .t3 { animation-delay: 1.65s; }
+    .t4 { animation-delay: 2.25s; }
+    .t5 { animation-delay: 2.85s; }
+    .t6 { animation-delay: 3.45s; }
+    .t7 { animation-delay: 4.05s; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .draw, .draw-mid, .draw-sm { animation: none; stroke-dashoffset: 0; opacity: 0.92; }
+      .c-serif, .c-math, .c-dim, .c-mono, .hatch, .pt { animation: none; opacity: 0.95; }
     }
   </style>
 
-  <rect class="bg" x="0" y="0" width="920" height="296"/>
-  <rect fill="#D94E28" x="0" y="0" width="920" height="2"/>
-  <rect fill="none" stroke="rgba(233,229,221,0.18)" x="0.5" y="0.5" width="919" height="295"/>
+  <defs>
+    <radialGradient id="greenBoardB" cx="48%" cy="40%" r="76%">
+      <stop offset="0%" stop-color="#254C39"/>
+      <stop offset="58%" stop-color="#1A392A"/>
+      <stop offset="100%" stop-color="#10251B"/>
+    </radialGradient>
+    <filter id="chalkStrokeB" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.06" numOctaves="3" seed="19" result="wob"/>
+      <feDisplacementMap in="SourceGraphic" in2="wob" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.92" numOctaves="2" seed="10" result="gr"/>
+      <feColorMatrix type="matrix" in="gr" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -0.46 1.15" result="gm"/>
+      <feComposite in="disp" in2="gm" operator="in"/>
+    </filter>
+    <filter id="chalkWriteB" x="-2%" y="-6%" width="104%" height="112%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="2" seed="8" result="tn"/>
+      <feDisplacementMap in="SourceGraphic" in2="tn" scale="0.7" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="eraserDustB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.011 0.022" numOctaves="4" seed="29"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.96  0 0 0 0 0.96  0 0 0 0 0.93  0 0 0 0.095 0"/>
+    </filter>
+  </defs>
 
-  <text class="lead" x="28" y="30" font-size="10.5" letter-spacing="1.6">MEASURED BENCHMARKS · v0.2.0 · 1,362,441 ENTRIES (C:\) · WINDOWS 11</text>
+  <!-- Matte green chalkboard -->
+  <rect x="0" y="0" width="960" height="356" fill="url(#greenBoardB)"/>
+  <rect x="0" y="0" width="960" height="356" filter="url(#eraserDustB)"/>
 
-  <!-- Panel 1: Idle PrivateWS -->
-  <rect class="surface" x="28" y="48" width="422" height="106"/>
-  <text class="ink" x="44" y="70" font-size="12" font-weight="700">IDLE RAM (PrivateWS — Task Manager)</text>
-  <text class="lead" x="44" y="96" font-size="10">Everything + Flow Launcher</text>
-  <rect class="bar-bg" x="218" y="85" width="160" height="14"/>
-  <rect class="bar" x="218" y="85" width="160" height="14" fill="#5A554E"/>
-  <text class="lead" x="386" y="96" font-size="10.5" font-weight="700">369 MB</text>
+  <!-- Outer curved border + title rule -->
+  <g filter="url(#chalkStrokeB)">
+    <path class="draw t0" stroke-width="1.35" stroke-opacity="0.46"
+          d="M 16 18 Q 480 12 944 19 Q 949 178 942 338 Q 480 344 17 337 Q 11 178 16 18 Z"/>
+    <path class="draw t0" stroke-width="2.0"
+          d="M 32 58 Q 290 54 540 59 T 926 56"/>
+  </g>
+  <g filter="url(#chalkWriteB)">
+    <text class="c-serif t0" x="34" y="45" font-size="18.5" font-weight="700">Fig. 2.  Empirical Memory Footprint &amp; Incremental Query Decay</text>
+    <text class="c-math t0" x="924" y="45" font-size="13" text-anchor="end">Win 11 · NTFS C:\ · n = 1.36M</text>
+  </g>
 
-  <text class="ink" x="44" y="122" font-size="10">Blood Spotlight v0.2.0</text>
-  <rect class="bar-bg" x="218" y="111" width="160" height="14"/>
-  <rect class="bar" x="218" y="111" width="24" height="14" fill="#6A9985"/>
-  <text class="pa" x="386" y="122" font-size="10.5" font-weight="700">54.7</text>
+  <!-- ==================== PLOT (a): Idle PrivateWS (left) ==================== -->
+  <g filter="url(#chalkStrokeB)">
+    <!-- Hand-drawn curved axes -->
+    <path class="draw-mid t1" stroke-width="1.8"
+          d="M 68 96 Q 66 190 69 278 Q 250 281 432 277"/>
+    <!-- Curved arrow tips -->
+    <path class="draw-sm t1" stroke-width="1.6" d="M 63 106 Q 67 98 68 94 Q 72 99 74 106"/>
+    <path class="draw-sm t1" stroke-width="1.6" d="M 422 272 Q 430 276 434 277 Q 428 282 422 284"/>
 
-  <line x1="305" y1="80" x2="305" y2="134" stroke="#D94E28" stroke-width="1" stroke-dasharray="3 3"/>
-  <text class="ox" x="305" y="144" font-size="8.5" text-anchor="middle">200 MB TARGET (-85.2% / 6.7x lighter)</text>
+    <!-- Baseline 369 MB hatched bar (curved chalk rectangle) -->
+    <path class="draw-mid t2" stroke-width="1.9"
+          d="M 102 108 Q 140 105 178 109 Q 180 192 178 276 Q 140 278 102 276 Q 100 192 102 108 Z"/>
+    <path class="hatch t2" d="M 105 130 Q 140 116 175 112 M 104 152 Q 140 138 176 130 M 104 176 Q 140 162 176 154 M 104 200 Q 140 186 176 178 M 104 224 Q 140 210 176 202 M 104 248 Q 140 234 176 226 M 104 270 Q 140 258 176 250"/>
 
-  <!-- Panel 2: Startup to READY -->
-  <rect class="surface" x="470" y="48" width="422" height="106"/>
-  <text class="ink" x="486" y="70" font-size="12" font-weight="700">STARTUP TIME TO READY</text>
-  <text class="lead" x="486" y="96" font-size="10">Cold NTFS scan (no cache)</text>
-  <rect class="bar-bg" x="666" y="85" width="150" height="14"/>
-  <rect class="bar" x="666" y="85" width="150" height="14" fill="#5A554E"/>
-  <text class="lead" x="824" y="96" font-size="10.5" font-weight="700">8,216 ms</text>
+    <!-- v0.1.0 168.7 MB bar -->
+    <path class="draw-mid t3" stroke-width="1.9"
+          d="M 218 201 Q 256 198 294 201 Q 296 239 294 276 Q 256 278 218 276 Q 216 239 218 201 Z"/>
+    <path class="hatch t3" d="M 221 222 Q 256 210 291 206 M 221 244 Q 256 232 291 228 M 221 266 Q 256 254 291 250"/>
 
-  <text class="ink" x="486" y="122" font-size="10">Warm cache + USN replay</text>
-  <rect class="bar-bg" x="666" y="111" width="150" height="14"/>
-  <rect class="bar" x="666" y="111" width="4" height="14" fill="#6A9985"/>
-  <text class="pa" x="824" y="122" font-size="10.5" font-weight="700">144 ms</text>
-  <text class="lead" x="486" y="144" font-size="8.5">55 ms load + 64-bit checksum verify · 0 ms replay · 69 ms save</text>
+    <!-- v0.2.0 54.7 MB bar (bright double-outlined chalk!) -->
+    <path class="draw-mid t4" stroke-width="2.4"
+          d="M 334 251 Q 372 248 408 251 Q 410 264 408 276 Q 372 278 334 276 Q 332 264 334 251 Z"/>
+    <!-- Curved arrow pointing to 85% drop (clear of labels!) -->
+    <path class="draw-mid t4" stroke-width="1.4"
+          d="M 184 126 C 258 128 332 158 364 222"/>
+    <path class="draw-sm t4" stroke-width="1.4" d="M 356 213 Q 362 219 364 223 Q 367 216 370 210"/>
+  </g>
+  <g filter="url(#chalkWriteB)">
+    <text class="c-serif t1" x="68" y="83" font-size="13.5" font-weight="700">(a) Idle PrivateWS (MB)</text>
+    <text class="c-math t2" x="140" y="100" font-size="12" text-anchor="middle">369 MB</text>
+    <text class="c-dim t2" x="140" y="295" font-size="10.2" text-anchor="middle">Everything+Flow</text>
 
-  <!-- Panel 3: Search Latency Before vs After -->
-  <rect class="surface" x="28" y="170" width="864" height="102"/>
-  <text class="ink" x="44" y="192" font-size="12" font-weight="700">SERVER SEARCH LATENCY — v0.1.0 vs v0.2.0 (ms, lower is better)</text>
+    <text class="c-math t3" x="256" y="193" font-size="12" text-anchor="middle">168.7 MB</text>
+    <text class="c-dim t3" x="256" y="295" font-size="10.2" text-anchor="middle">v0.1.0 (D3D12)</text>
 
-  <!-- Legend -->
-  <rect x="650" y="182" width="10" height="10" fill="#5A554E"/>
-  <text class="lead" x="666" y="191" font-size="9.5">OLD</text>
-  <rect x="730" y="182" width="10" height="10" fill="#D94E28"/>
-  <text class="ox" x="746" y="191" font-size="9.5">v0.2.0</text>
+    <text class="c-math t4" x="371" y="242" font-size="12.5" font-weight="700" text-anchor="middle">54.7 MB</text>
+    <text class="c-serif t4" x="371" y="295" font-size="10.5" font-weight="700" text-anchor="middle">v0.2.0 (GDI)</text>
+    <text class="c-math t4" x="342" y="138" font-size="13" text-anchor="middle" font-weight="700">−85.2%</text>
+    <text class="c-dim t4" x="342" y="154" font-size="10" text-anchor="middle">(6.7× lighter)</text>
+  </g>
 
-  <!-- Row 1: explorer -->
-  <text class="ink" x="44" y="218" font-size="10.5">"explorer"</text>
-  <rect class="bar-bg" x="150" y="207" width="220" height="7"/>
-  <rect class="bar" x="150" y="207" width="181" height="7" fill="#5A554E"/>
-  <rect class="bar" x="150" y="216" width="2" height="7" fill="#D94E28"/>
-  <text class="lead" x="378" y="214" font-size="9">111.7</text>
-  <text class="ox" x="378" y="224" font-size="9" font-weight="700">0.41 ms</text>
+  <!-- Center curved vertical margin divider -->
+  <g filter="url(#chalkStrokeB)">
+    <path class="draw-mid t2" stroke-width="1.2" stroke-opacity="0.35"
+          d="M 476 74 C 472 150 480 230 474 310"/>
+  </g>
 
-  <!-- Row 2: windows explorer -->
-  <text class="ink" x="44" y="250" font-size="10.5">"win + exp"</text>
-  <rect class="bar-bg" x="150" y="239" width="220" height="7"/>
-  <rect class="bar" x="150" y="239" width="220" height="7" fill="#5A554E"/>
-  <rect class="bar" x="150" y="248" width="13" height="7" fill="#D94E28"/>
-  <text class="lead" x="378" y="246" font-size="9">135.5</text>
-  <text class="ox" x="378" y="256" font-size="9" font-weight="700">8.22 ms</text>
+  <!-- ==================== PLOT (b): Incremental Latency Decay Curve (right) ==================== -->
+  <g filter="url(#chalkStrokeB)">
+    <!-- Hand-drawn curved axes -->
+    <path class="draw-mid t2" stroke-width="1.8"
+          d="M 538 96 Q 536 190 539 278 Q 726 281 912 277"/>
+    <path class="draw-sm t2" stroke-width="1.6" d="M 533 106 Q 537 98 538 94 Q 542 99 544 106"/>
+    <path class="draw-sm t2" stroke-width="1.6" d="M 902 272 Q 910 276 914 277 Q 908 282 902 284"/>
 
-  <!-- Row 3: chrome !dll -->
-  <text class="ink" x="470" y="218" font-size="10.5">"chrome !dll"</text>
-  <rect class="bar-bg" x="572" y="207" width="220" height="7"/>
-  <rect class="bar" x="572" y="207" width="123" height="7" fill="#5A554E"/>
-  <rect class="bar" x="572" y="216" width="7" height="7" fill="#D94E28"/>
-  <text class="lead" x="800" y="214" font-size="9">76.1</text>
-  <text class="ox" x="800" y="224" font-size="9" font-weight="700">4.47 ms</text>
+    <!-- Smooth hand-drawn decay curve: e(34.3) -> ex(9.8) -> exp(7.2) -> expl(1.1) -> explo(0.19) -> explorer(0.41) -->
+    <!-- Y mapping: 0 ms = 276, 35 ms = 112 (scale = 4.68 px/ms) -->
+    <path class="draw t5" stroke-width="2.5"
+          d="M 564 115 C 588 184 610 218 632 230 C 656 242 678 240 700 242 C 724 245 744 268 768 271 C 792 274 812 275 836 275 C 858 275 876 274 894 274"/>
 
-  <!-- Row 4: explo (incremental) -->
-  <text class="ink" x="470" y="250" font-size="10.5">"explo"</text>
-  <rect class="bar-bg" x="572" y="239" width="220" height="7"/>
-  <rect class="bar" x="572" y="239" width="218" height="7" fill="#5A554E"/>
-  <rect class="bar" x="572" y="248" width="2" height="7" fill="#D94E28"/>
-  <text class="lead" x="800" y="246" font-size="9">134.3</text>
-  <text class="ox" x="800" y="256" font-size="9" font-weight="700">0.19 ms</text>
+    <!-- Chalk dots -->
+    <circle class="pt t5" cx="564" cy="115" r="4"/>
+    <circle class="pt t5" cx="632" cy="230" r="3.8"/>
+    <circle class="pt t5" cx="700" cy="242" r="3.8"/>
+    <circle class="pt t6" cx="768" cy="271" r="3.8"/>
+    <circle class="pt t6" cx="836" cy="275" r="4.5"/>
+    <circle class="pt t6" cx="894" cy="274" r="3.8"/>
+
+    <!-- Hand-drawn chalk circle around 0.19 ms minimum -->
+    <path class="draw-sm t7" stroke-width="1.5"
+          d="M 796 240 C 796 226 878 226 880 242 C 881 258 794 259 796 240 Z"/>
+  </g>
+
+  <g filter="url(#chalkWriteB)">
+    <text class="c-serif t2" x="538" y="83" font-size="13.5" font-weight="700">(b) Incremental Query Decay t(q) (ms)</text>
+
+    <!-- Y axis ticks -->
+    <text class="c-dim t2" x="528" y="119" font-size="10" text-anchor="end">35</text>
+    <text class="c-dim t2" x="528" y="198" font-size="10" text-anchor="end">17</text>
+    <text class="c-dim t2" x="528" y="279" font-size="10" text-anchor="end">0</text>
+
+    <!-- X axis query progression -->
+    <text class="c-mono t5" x="564" y="295" font-size="10.2" text-anchor="middle">"e"</text>
+    <text class="c-mono t5" x="632" y="295" font-size="10.2" text-anchor="middle">"ex"</text>
+    <text class="c-mono t5" x="700" y="295" font-size="10.2" text-anchor="middle">"exp"</text>
+    <text class="c-mono t6" x="768" y="295" font-size="10.2" text-anchor="middle">"expl"</text>
+    <text class="c-mono t6" x="836" y="295" font-size="10.2" text-anchor="middle">"explo"</text>
+    <text class="c-mono t6" x="894" y="295" font-size="9.5" text-anchor="middle">"explorer"</text>
+
+    <!-- Data labels -->
+    <text class="c-math t5" x="582" y="112" font-size="11">34.3 ms (819k)</text>
+    <text class="c-math t5" x="636" y="218" font-size="10.5" text-anchor="middle">9.8</text>
+    <text class="c-math t5" x="704" y="230" font-size="10.5" text-anchor="middle">7.2</text>
+    <text class="c-math t6" x="764" y="260" font-size="10.5" text-anchor="middle">1.09</text>
+    <text class="c-math t7" x="838" y="246" font-size="12" font-weight="700" text-anchor="middle">0.19 ms</text>
+    <text class="c-dim t7" x="838" y="219" font-size="9.5" text-anchor="middle">min (186 μs)</text>
+
+    <!-- Bottom summary equation -->
+    <text class="c-dim t7" x="480" y="328" font-size="9.8" text-anchor="middle">Also:  windows explorer = 8.22 ms  ·  chrome !dll !browser = 4.47 ms  ·  ext:pdf resume = 5.06 ms  ·  folder:downloads = 4.15 ms  ·  chrme (typo) = 34.4 ms</text>
+  </g>
 </svg>
