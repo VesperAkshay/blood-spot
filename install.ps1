@@ -1,5 +1,5 @@
-﻿# Blood Spotlight — Windows Installer (Elevated)
-# Installs Blood Spotlight to C:\Program Files\BloodSpotlight\ (Admin-writable only)
+﻿# Blood Spot — Windows Installer (Elevated)
+# Installs Blood Spot to C:\Program Files\BloodSpotlight\ (Admin-writable only)
 # and registers per-user logon tasks strictly for the specified main account (default: 2k22c):
 #   - BloodSpotlight-Indexer : RunLevel Highest (elevated, read-only NTFS scan + USN journal)
 #   - BloodSpotlight-UI      : RunLevel Limited (normal non-elevated user, never Admin)
@@ -36,7 +36,7 @@ try {
     exit 1
 }
 $userId = "$env:COMPUTERNAME\$TargetUser"
-Write-Host "Installing Blood Spotlight for account ONLY: $userId ($($sid.Value))"
+Write-Host "Installing Blood Spot for account ONLY: $userId ($($sid.Value))"
 
 $srcRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $distDir = Join-Path $srcRoot "dist"
@@ -50,7 +50,7 @@ foreach ($bin in @("indexer.exe", "spotlight.exe", "pipe_cli.exe")) {
     }
 }
 
-# Stop any already-installed Blood Spotlight processes before overwriting binaries.
+# Stop any already-installed Blood Spot processes before overwriting binaries.
 foreach ($procName in @("spotlight", "indexer")) {
     Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
         try {
@@ -127,7 +127,7 @@ $idxTrigger  = New-ScheduledTaskTrigger -AtLogOn -User $userId
 $idxTrigger.Delay = "PT0S"
 $idxPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest
 Unregister-ScheduledTask -TaskName $idxTaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $idxTaskName -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $idxTaskSettings -Description "Blood Spotlight elevated read-only NTFS indexer (runs for $userId only)." | Out-Null
+Register-ScheduledTask -TaskName $idxTaskName -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $idxTaskSettings -Description "Blood Spot elevated read-only NTFS indexer (runs for $userId only)." | Out-Null
 Write-Host "Registered task: $idxTaskName (AtLogOn=$userId, RunLevel=Highest, Priority=4, Delay=0s)"
 
 # Task 2: Normal-user Floating UI (strictly RunLevel Limited — NEVER elevated).
@@ -137,7 +137,7 @@ $uiTrigger  = New-ScheduledTaskTrigger -AtLogOn -User $userId
 $uiTrigger.Delay = "PT1S"
 $uiPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 Unregister-ScheduledTask -TaskName $uiTaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $uiTaskName -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $uiTaskSettings -Description "Blood Spotlight non-elevated floating search UI (runs for $userId only)." | Out-Null
+Register-ScheduledTask -TaskName $uiTaskName -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $uiTaskSettings -Description "Blood Spot non-elevated floating search UI (runs for $userId only)." | Out-Null
 Write-Host "Registered task: $uiTaskName (AtLogOn=$userId, RunLevel=Limited, Priority=4, Delay=1s)"
 
 # Ensure config directory exists for TargetUser (do not overwrite an existing config.txt).
@@ -150,7 +150,7 @@ if (Test-Path -LiteralPath $userProfilePath) {
     $cfgPath = Join-Path $cfgDir "config.txt"
     if (-not (Test-Path -LiteralPath $cfgPath)) {
         $defaultCfg = @(
-            "# Blood Spotlight configuration"
+            "# Blood Spot configuration"
             "# Hotkey fallback order if busy: Alt+Space -> Win+Alt+Space -> Ctrl+Shift+Space -> Ctrl+Alt+K"
             "# hotkey=Alt+Space"
             ""

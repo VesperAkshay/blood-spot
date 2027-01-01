@@ -1,5 +1,5 @@
-﻿# Blood Spotlight — Uninstaller (Elevated)
-# Stops installed Blood Spotlight processes, removes both scheduled tasks,
+﻿# Blood Spot — Uninstaller (Elevated)
+# Stops installed Blood Spot processes, removes both scheduled tasks,
 # and removes C:\Program Files\BloodSpotlight\.
 #
 # Usage (from an elevated PowerShell prompt):

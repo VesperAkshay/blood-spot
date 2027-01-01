@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 384" width="960" height="384" role="img" aria-labelledby="title desc">
   <title id="title">Fig. 3 — Multi-Term Query Pipeline &amp; Frecency Ranking Model</title>
-  <desc id="desc">Green chalkboard white chalk scientific diagram of Blood Spotlight's query parser, SearchCache incremental narrowing, u8x32 SIMD scan, filters, noise penalty, Unicode and Damerau-Levenshtein typo fallbacks, and LaunchHistory frecency reranking.</desc>
+  <desc id="desc">Green chalkboard white chalk scientific diagram of Blood Spot's query parser, SearchCache incremental narrowing, u8x32 SIMD scan, filters, noise penalty, Unicode and Damerau-Levenshtein typo fallbacks, and LaunchHistory frecency reranking.</desc>
   <style>
     .c-serif {
       fill: #F4F2EC;

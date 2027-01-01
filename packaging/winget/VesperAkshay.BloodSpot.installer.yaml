@@ -1,8 +1,8 @@
-# Created for submission to microsoft/winget-pkgs (manifests/v/VesperAkshay/BloodSpotlight/0.2.0/)
+# Created for submission to microsoft/winget-pkgs (manifests/v/VesperAkshay/BloodSpot/0.2.1/)
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
-PackageIdentifier: VesperAkshay.BloodSpotlight
-PackageVersion: 0.2.0
+PackageIdentifier: VesperAkshay.BloodSpot
+PackageVersion: 0.2.1
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.0.0
@@ -18,7 +18,7 @@ ReleaseDate: 2027-01-01
 ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.0/BloodSpotlight-Setup-v0.2.0-win-x64.exe
-    InstallerSha256: B1A0557EE7876453953C0E3472A759989259F294431643CF1000E7C3926ABE85
+    InstallerUrl: https://github.com/VesperAkshay/blood-spot/releases/download/v0.2.1/BloodSpot-Setup-v0.2.1-win-x64.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer
 ManifestVersion: 1.9.0

@@ -1,8 +1,8 @@
-; Blood Spotlight — Inno Setup 6 Installer Script
-; Produces BloodSpotlight-Setup-<tag>-win-x64.exe
+; Blood Spot — Inno Setup 6 Installer Script
+; Produces BloodSpot-Setup-<tag>-win-x64.exe
 ;
 ; Build from repo root:
-;   ISCC.exe /DMyAppTag=v0.2.0 /DMyAppVersion=0.2.0 packaging\installer.iss
+;   ISCC.exe /DMyAppTag=v0.2.1 /DMyAppVersion=0.2.1 packaging\installer.iss
 ;
 ; Privileges & Security Model:
 ;   - Setup requires Administrator so it can install to C:\Program Files\BloodSpotlight,
@@ -12,17 +12,17 @@
 ;     (Priority=4, Delay=1s, --start-hidden) and NEVER runs elevated.
 
 #ifndef MyAppTag
-  #define MyAppTag "v0.2.0"
+  #define MyAppTag "v0.2.1"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 
 [Setup]
 AppId={{B7D0C5A2-6F91-4E5B-9A4C-2B8F0D1E7C31}
-AppName=Blood Spotlight
+AppName=Blood Spot
 AppVersion={#MyAppVersion}
-AppVerName=Blood Spotlight {#MyAppTag}
+AppVerName=Blood Spot {#MyAppTag}
 AppPublisher=VesperAkshay
 AppPublisherURL=https://github.com/VesperAkshay/blood-spot
 AppSupportURL=https://github.com/VesperAkshay/blood-spot/issues
@@ -33,12 +33,12 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..
-OutputBaseFilename=BloodSpotlight-Setup-{#MyAppTag}-win-x64
+OutputBaseFilename=BloodSpot-Setup-{#MyAppTag}-win-x64
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
-UninstallDisplayName=Blood Spotlight
+UninstallDisplayName=Blood Spot
 UninstallDisplayIcon={app}\spotlight.exe
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductTextVersion={#MyAppTag}
@@ -68,7 +68,7 @@ Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Blood Spotlight"; Filename: "{app}\spotlight.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Blood Spot"; Filename: "{app}\spotlight.exe"; WorkingDir: "{app}"
 
 [Run]
 ; Lock down Program Files install directory (Users: Read & Execute only; Admins/SYSTEM: Full)
@@ -81,7 +81,7 @@ Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\BloodSpotlight"" /r
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\BloodSpotlight"" /grant:r ""NT AUTHORITY\SYSTEM:(OI)(CI)F"" ""BUILTIN\Administrators:(OI)(CI)F"" ""BUILTIN\Users:(OI)(CI)RX"""; Flags: runhidden; StatusMsg: "Securing index cache directory permissions..."
 
 ; Optionally start both scheduled tasks immediately after interactive setup finishes
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -Command ""Start-ScheduledTask -TaskName 'BloodSpotlight-Indexer'; Start-Sleep -Seconds 2; Start-ScheduledTask -TaskName 'BloodSpotlight-UI'"""; Description: "Start Blood Spotlight now"; Tasks: autostart; Flags: postinstall nowait skipifsilent runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -Command ""Start-ScheduledTask -TaskName 'BloodSpotlight-Indexer'; Start-Sleep -Seconds 2; Start-ScheduledTask -TaskName 'BloodSpotlight-UI'"""; Description: "Start Blood Spot now"; Tasks: autostart; Flags: postinstall nowait skipifsilent runhidden
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/End /TN ""BloodSpotlight-UI"""; Flags: runhidden; RunOnceId: "EndUITask"
@@ -100,7 +100,7 @@ var
 begin
   TrustText :=
     'WHY THE INDEXER NEEDS ADMINISTRATOR' + #13#10 +
-    'Blood Spotlight reads the NTFS Master File Table (MFT) and live USN Change' + #13#10 +
+    'Blood Spot reads the NTFS Master File Table (MFT) and live USN Change' + #13#10 +
     'Journal directly using Windows read-only volume handles (GENERIC_READ).' + #13#10 +
     'Windows requires Administrator privileges to open raw NTFS volumes. The' + #13#10 +
     'indexer NEVER modifies, moves, executes, or deletes any file on your drive.' + #13#10 + #13#10 +
@@ -123,7 +123,7 @@ begin
     wpWelcome,
     'Before You Install',
     'Permissions, security model, and unsigned binary notice.',
-    'Please review how Blood Spotlight handles privileges on your PC:',
+    'Please review how Blood Spot handles privileges on your PC:',
     TrustText
   );
 end;
@@ -191,7 +191,7 @@ begin
   else
   begin
     SetArrayLength(Lines, 8);
-    Lines[0] := '# Blood Spotlight configuration';
+    Lines[0] := '# Blood Spot configuration';
     Lines[1] := '# Hotkey fallback order if busy: Alt+Space -> Win+Alt+Space -> Ctrl+Shift+Space -> Ctrl+Alt+K';
     Lines[2] := '# hotkey=Alt+Space';
     Lines[3] := '';
@@ -232,13 +232,13 @@ begin
   ScriptLines[14] := '$idxTrigger.Delay = "PT0S"';
   ScriptLines[15] := '$idxPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest';
   ScriptLines[16] := 'Unregister-ScheduledTask -TaskName "BloodSpotlight-Indexer" -Confirm:$false -ErrorAction SilentlyContinue';
-  ScriptLines[17] := 'Register-ScheduledTask -TaskName "BloodSpotlight-Indexer" -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $idxSettings -Description "Blood Spotlight elevated read-only NTFS indexer (runs for $userId only)." | Out-Null';
+  ScriptLines[17] := 'Register-ScheduledTask -TaskName "BloodSpotlight-Indexer" -Action $idxAction -Trigger $idxTrigger -Principal $idxPrincipal -Settings $idxSettings -Description "Blood Spot elevated read-only NTFS indexer (runs for $userId only)." | Out-Null';
   ScriptLines[18] := '$uiAction = New-ScheduledTaskAction -Execute $psExe -Argument $uiArgs -WorkingDirectory $installDir';
   ScriptLines[19] := '$uiTrigger = New-ScheduledTaskTrigger -AtLogOn -User $userId';
   ScriptLines[20] := '$uiTrigger.Delay = "PT1S"';
   ScriptLines[21] := '$uiPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited';
   ScriptLines[22] := 'Unregister-ScheduledTask -TaskName "BloodSpotlight-UI" -Confirm:$false -ErrorAction SilentlyContinue';
-  ScriptLines[23] := 'Register-ScheduledTask -TaskName "BloodSpotlight-UI" -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $uiSettings -Description "Blood Spotlight non-elevated floating search UI (runs for $userId only)." | Out-Null';
+  ScriptLines[23] := 'Register-ScheduledTask -TaskName "BloodSpotlight-UI" -Action $uiAction -Trigger $uiTrigger -Principal $uiPrincipal -Settings $uiSettings -Description "Blood Spot non-elevated floating search UI (runs for $userId only)." | Out-Null';
 
   if SaveStringsToUTF8FileWithoutBOM(ScriptPath, ScriptLines, False) then
   begin

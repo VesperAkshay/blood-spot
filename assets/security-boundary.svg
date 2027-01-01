@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 368" width="960" height="368" role="img" aria-labelledby="title desc">
   <title id="title">Fig. 5 — Privilege Boundary, Pipe Allowlist &amp; Cache Integrity</title>
-  <desc id="desc">Green chalkboard white chalk scientific diagram detailing Blood Spotlight's security boundary: read-only elevated indexer, SID-locked named pipe with strict 3-opcode allowlist, explicit Program Files and ProgramData ACLs, verified BSIDX001 v2 header, and non-elevated ShellExecuteW execution.</desc>
+  <desc id="desc">Green chalkboard white chalk scientific diagram detailing Blood Spot's security boundary: read-only elevated indexer, SID-locked named pipe with strict 3-opcode allowlist, explicit Program Files and ProgramData ACLs, verified BSIDX001 v2 header, and non-elevated ShellExecuteW execution.</desc>
   <style>
     .c-serif {
       fill: #F4F2EC;

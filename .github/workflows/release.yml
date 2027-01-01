@@ -108,18 +108,18 @@ jobs:
           }
           & $iscc "/DMyAppTag=$tag" "/DMyAppVersion=$ver" "packaging\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setupExe = "BloodSpotlight-Setup-$tag-win-x64.exe"
+          $setupExe = "BloodSpot-Setup-$tag-win-x64.exe"
           if (-not (Test-Path $setupExe)) {
             throw "Expected installer output not found: $setupExe"
           }
 
           # Package portable zip archive.
-          $stage = "release-stage\BloodSpotlight-$tag-win-x64"
+          $stage = "release-stage\BloodSpot-$tag-win-x64"
           New-Item -ItemType Directory -Path "$stage\dist" -Force | Out-Null
           Copy-Item dist\indexer.exe, dist\spotlight.exe, dist\pipe_cli.exe -Destination "$stage\dist\"
           Copy-Item install.ps1, uninstall.ps1, README.md, CHANGELOG.md, LICENSE -Destination "$stage\"
 
-          $zipPath = "BloodSpotlight-$tag-win-x64.zip"
+          $zipPath = "BloodSpot-$tag-win-x64.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
 
           $sums = @()
@@ -134,16 +134,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Blood Spotlight ${{ steps.meta.outputs.tag }}
+          name: Blood Spot ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           body: |
             Native Windows 10/11 (x86-64) floating file search bar built in pinned **Blood `0.0.28`** (zero external dependencies).
 
-            - **One-click installer:** download and run `BloodSpotlight-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe`.
-            - **Portable zip (Admin PowerShell):** extract `BloodSpotlight-${{ steps.meta.outputs.tag }}-win-x64.zip` and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$env:USERNAME" -Drive C`.
+            - **One-click installer:** download and run `BloodSpot-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe`.
+            - **Portable zip (Admin PowerShell):** extract `BloodSpot-${{ steps.meta.outputs.tag }}-win-x64.zip` and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetUser "$env:USERNAME" -Drive C`.
             - **Note:** Binaries are unsigned in `${{ steps.meta.outputs.tag }}` (SmartScreen may prompt on first run); verify against `SHA256SUMS.txt`.
             - See [CHANGELOG.md](https://github.com/VesperAkshay/blood-spot/blob/main/CHANGELOG.md) for full details.
           files: |
-            BloodSpotlight-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe
-            BloodSpotlight-${{ steps.meta.outputs.tag }}-win-x64.zip
+            BloodSpot-Setup-${{ steps.meta.outputs.tag }}-win-x64.exe
+            BloodSpot-${{ steps.meta.outputs.tag }}-win-x64.zip
             SHA256SUMS.txt

@@ -4,6 +4,15 @@ All notable changes to **Blood Spotlight** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2027-01-01
+
+### Changed
+- **Rebranded as Blood Spot (`blood-spot`)** across the window title, Inno Setup installer (`BloodSpot-Setup-v0.2.1-win-x64.exe`), portable archive (`BloodSpot-v0.2.1-win-x64.zip`), README, scientific chalkboard SVGs, and WinGet manifests (`VesperAkshay.BloodSpot`, moniker `blood-spot`).
+- Kept internal install/cache/config paths (`C:\Program Files\BloodSpotlight`, `C:\ProgramData\BloodSpotlight`, `%APPDATA%\BloodSpotlight`), named pipe (`\\.\pipe\BloodSpotlight.Index.v1`), scheduled tasks, and Inno Setup `AppId` unchanged for seamless in-place upgrades.
+
+### Added
+- Full green scientific chalkboard SVG suite (`assets/hero.svg`, `benchmarks.svg`, `query-engine.svg`, `architecture.svg`, `security-boundary.svg`, `startup-lifecycle.svg`, `controls-map.svg`) and expanded `README.md` documentation.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

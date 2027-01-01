@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/hero.svg" alt="Blood Spotlight v0.2.0" width="100%"/>
+  <img src="assets/hero.svg" alt="Blood Spot v0.2.1" width="100%"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-1A392A?style=flat-square&labelColor=10251B&color=F4F2EC" alt="Release v0.2.0"/></a>
+  <a href="https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.1"><img src="https://img.shields.io/badge/release-v0.2.1-1A392A?style=flat-square&labelColor=10251B&color=F4F2EC" alt="Release v0.2.1"/></a>
   <a href="https://github.com/VesperAkshay/blood-spot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VesperAkshay/blood-spot/ci.yml?branch=main&style=flat-square&labelColor=10251B&color=254C39&label=windows%20ci" alt="Windows CI"/></a>
   <img src="https://img.shields.io/badge/blood-0.0.28%20pinned-254C39?style=flat-square&labelColor=10251B" alt="Blood 0.0.28 pinned"/>
   <img src="https://img.shields.io/badge/tests-58%2F58%20passed-254C39?style=flat-square&labelColor=10251B" alt="58/58 tests passed"/>
@@ -43,7 +43,7 @@
 All numbers measured live on **Windows 11 (`10.0.26300`)**, local NTFS `C:\`. Current `v0.2.0` default (`index_junk=false`) indexes **`1,362,441` entries** (`1,147,376` files, `215,065` directories). Earlier `v0.1.0` full-corpus baselines (`index_junk=true`, **`1,750,470` entries**) are explicitly labeled below.
 
 <p align="center">
-  <img src="assets/benchmarks.svg" alt="Fig. 2 — Empirical Memory Footprint and Incremental Query Decay" width="100%"/>
+  <img src="assets/benchmarks.svg" alt="Fig. 2 — Blood Spot measured benchmarks" width="100%"/>
 </p>
 
 ### Memory Footprint (`PrivateWS` — matches Task Manager)
@@ -118,7 +118,7 @@ Implemented in pure Blood (`index/query.blood` + `index/search.blood`):
 
 ## Recent Files & Learned Frecency
 
-- **Empty-bar `RECENT` view:** `indexer.exe` tracks the last **`200`** unique created/renamed FRNs inside `RecentRing` (`index/recent.blood`, `< 5 KB` RAM), persisted atomically to `C:\ProgramData\BloodSpotlight\recent.bin` (`BSREC001`, `16 B` header + `17 B/entry`). The UI fetches up to 20 entries over read-only **`OP_RECENT = 3`**, displays a crisp `RECENT` patina header with relative ages, and filters out Blood Spotlight's own `C:\ProgramData\BloodSpotlight\` cache files.
+- **Empty-bar `RECENT` view:** `indexer.exe` tracks the last **`200`** unique created/renamed FRNs inside `RecentRing` (`index/recent.blood`, `< 5 KB` RAM), persisted atomically to `C:\ProgramData\BloodSpotlight\recent.bin` (`BSREC001`, `16 B` header + `17 B/entry`). The UI fetches up to 20 entries over read-only **`OP_RECENT = 3`**, displays a crisp `RECENT` patina header with relative ages, and filters out Blood Spot's own `C:\ProgramData\BloodSpotlight\` cache files.
 - **Learned ranking (`spotlight/history.blood`):** When `learn_history=true` (default), launches are stored in `%APPDATA%\BloodSpotlight\history.tsv` (500-entry LRU). Scores combine recency decay (**`+280`** ≤ 1 day, **`+180`** ≤ 7 days, **`+90`** ≤ 30 days, **`+30`** older) with a **`+450` exact-query affinity** boost so items you frequently pick jump straight to `#1`.
 
 ---
@@ -168,17 +168,17 @@ Implemented in pure Blood (`index/query.blood` + `index/search.blood`):
 
 ## Install & Auto-Start (Windows Admin)
 
-### One-Click Installer (Recommended — `v0.2.0`)
+### One-Click Installer (Recommended — `v0.2.1`)
 
-Download from [GitHub Releases (`v0.2.0`)](https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.0):
-- **`BloodSpotlight-Setup-v0.2.0-win-x64.exe`** (**`2.43 MB`**) — Inno Setup 6 wizard explaining permissions upfront, theme choice (`Iron` / `Paper`), logon auto-start, explicit ACL lock-down, and `Priority=4` per-user scheduled tasks.
-- **`BloodSpotlight-v0.2.0-win-x64.zip`** (**`785 KB`**) — Portable binaries (`indexer.exe`, `spotlight.exe`, `pipe_cli.exe`).
+Download from [GitHub Releases (`v0.2.1`)](https://github.com/VesperAkshay/blood-spot/releases/tag/v0.2.1):
+- **`BloodSpot-Setup-v0.2.1-win-x64.exe`** — Inno Setup 6 wizard explaining permissions upfront, theme choice (`Iron` / `Paper`), logon auto-start, explicit ACL lock-down, and `Priority=4` per-user scheduled tasks.
+- **`BloodSpot-v0.2.1-win-x64.zip`** — Portable binaries (`indexer.exe`, `spotlight.exe`, `pipe_cli.exe`).
 - **`SHA256SUMS.txt`** — Verify checksums before running unsigned binaries:
   ```powershell
-  Get-FileHash .\BloodSpotlight-Setup-v0.2.0-win-x64.exe -Algorithm SHA256
+  Get-FileHash .\BloodSpot-Setup-v0.2.1-win-x64.exe -Algorithm SHA256
   ```
 
-*`winget` manifest templates (`1.9.0` schema) are ready in [`packaging/winget/`](packaging/winget/), not yet submitted to `microsoft/winget-pkgs`.*
+*`winget` manifests (`1.9.0` schema, `VesperAkshay.BloodSpot`, moniker `blood-spot`) are ready in [`packaging/winget/`](packaging/winget/). Internal install/cache/config paths (`BloodSpotlight`) stay unchanged for seamless upgrades.*
 
 ### Portable Zip / PowerShell Installer
 
@@ -192,7 +192,7 @@ Registers two per-user `Priority=4` logon tasks strictly for `-TargetUser`:
 
 ### Uninstall (Windows Admin)
 
-Uninstall via **Settings → Apps → Blood Spotlight**, or run:
+Uninstall via **Settings → Apps → Blood Spot**, or run:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\BloodSpotlight\uninstall.ps1"
@@ -271,7 +271,7 @@ blood build pipe_cli --release -o dist\pipe_cli.exe
 
 ## Troubleshooting & FAQ
 
-- **Hotkey didn't open the bar:** If `Alt+Space` is claimed by another app (e.g. PowerToys or Flow Launcher), Blood Spotlight automatically tries `Win+Alt+Space` → `Ctrl+Shift+Space` → `Ctrl+Alt+K` and displays the active chord in the footer bar.
+- **Hotkey didn't open the bar:** If `Alt+Space` is claimed by another app (e.g. PowerToys or Flow Launcher), Blood Spot automatically tries `Win+Alt+Space` → `Ctrl+Shift+Space` → `Ctrl+Alt+K` and displays the active chord in the footer bar.
 - **UI shows `"Indexing files..."` or `"Reconnecting..."`:** The named pipe opens in `< 5 ms` while `indexer.exe` loads/scans NTFS. Check `.\pipe_cli.exe status` or ensure the `BloodSpotlight-Indexer` task is running in Task Scheduler.
 - **Windows SmartScreen warning:** Binaries are unsigned. Compare `Get-FileHash` output with `SHA256SUMS.txt` on the matching GitHub Release before proceeding.
 - **How to verify RAM like our benchmarks:** Open Task Manager → *Details* tab → add the **Memory (active private working set)** column (`PrivateWS`) for `indexer.exe` and `spotlight.exe`.
@@ -321,5 +321,5 @@ Issues and PRs are welcome! Please keep the toolchain pinned to **Blood `v0.0.28
 
 ## Changelog & License
 
-- See [CHANGELOG.md](CHANGELOG.md) for the complete **`v0.2.0`** and **`v0.1.0`** history.
+- See [CHANGELOG.md](CHANGELOG.md) for the complete **`v0.2.1`**, **`v0.2.0`**, and **`v0.1.0`** history.
 - Released under the [MIT License](LICENSE).

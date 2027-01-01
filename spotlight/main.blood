@@ -1,4 +1,4 @@
-/// Blood Spotlight — native Win32 GDI floating Windows search bar (ZERO D3D12, ZERO pkg/ui).
+/// Blood Spot — native Win32 GDI floating Windows search bar (ZERO D3D12, ZERO pkg/ui).
 /// - Queries the elevated indexer over a user-SID-only named pipe on a background thread.
 /// - Drops stale responses (`gen != current_gen`) so typing never stutters.
 /// - Loads real Win32 shell `HICON` handles off the UI thread (capped 60-slot LRU cache).
@@ -806,7 +806,7 @@ pub fn main() -> u8 {
         apply_history_boost_and_sort(mut init_rows, history, init_q, now_unix_secs(), learn_history)
         let init_h_log = compute_panel_height(init_rows.len(), init_q.len() > 0u64, false, init_q.len() > 0u64).to_i32()
 
-        let canvas = match win32.GdiWindow_create(PANEL_W_LOG, init_h_log, "Blood Spotlight", opts.start_hidden) {
+        let canvas = match win32.GdiWindow_create(PANEL_W_LOG, init_h_log, "Blood Spot", opts.start_hidden) {
             .Some(cv) => move cv
             .None => {
                 write_line("FAIL: could not create native Win32 GDI window")

@@ -1,4 +1,4 @@
-/// Finalized Blood Spotlight x ferric.tech color palette & theme tokens (pure Win32 COLORREF).
+/// Finalized Blood Spot x ferric.tech color palette & theme tokens (pure Win32 COLORREF).
 /// All hex/RGB values match https://ferric.tech/assets/css/site.a7779847.css verbatim.
 namespace spotlight
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 284" width="960" height="284" role="img" aria-labelledby="title desc">
-  <title id="title">Blood Spotlight v0.2.0 — Scientific Chalkboard Hero</title>
-  <desc id="desc">Matte green chalkboard with pure white hand-drawn curved chalk lines showcasing Blood Spotlight v0.2.0: 1.36M entries, 1.9 MB GDI UI, 0.19 ms incremental search, 54.7 MB total idle RAM.</desc>
+  <title id="title">Blood Spot v0.2.1 — Scientific Chalkboard Hero</title>
+  <desc id="desc">Matte green chalkboard with pure white hand-drawn curved chalk lines showcasing Blood Spot v0.2.1: 1.36M entries, 1.9 MB GDI UI, 0.19 ms incremental search, 54.7 MB total idle RAM.</desc>
   <style>
     .c-serif {
       fill: #F4F2EC;
@@ -130,7 +130,7 @@
           d="M 34 46 Q 290 42 520 47 T 924 44"/>
     <!-- Curved hand-drawn underline beneath title -->
     <path class="draw-mid t1" stroke-width="2.1"
-          d="M 36 104 Q 210 100 398 106"/>
+          d="M 36 104 Q 146 100 256 106"/>
     <!-- Curved chalk loop around v0.2.0 tag -->
     <path class="draw-sm t1" stroke-width="1.5"
           d="M 852 68 C 852 57 922 57 924 72 C 925 87 850 88 852 68 Z"/>
@@ -142,8 +142,8 @@
     <text class="c-math t0" x="922" y="36" font-size="12" text-anchor="end">Blood v0.0.28 · 0 deps</text>
 
     <!-- Title -->
-    <text class="c-serif t1" x="36" y="94" font-size="40" font-weight="700" letter-spacing="-0.4">Blood Spotlight</text>
-    <text class="c-math t1" x="888" y="76" font-size="13.5" text-anchor="middle">v0.2.0</text>
+    <text class="c-serif t1" x="36" y="94" font-size="40" font-weight="700" letter-spacing="-0.4">Blood Spot</text>
+    <text class="c-math t1" x="888" y="76" font-size="13.5" text-anchor="middle">v0.2.1</text>
     <text class="c-dim t1" x="38" y="124" font-size="13.5">A minimal floating file-search instrument — no Everything SDK, no Electron, no WebView, no GPU runtime.</text>
   </g>
 
