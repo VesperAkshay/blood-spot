@@ -16,6 +16,13 @@
   Zero external dependencies · No Everything SDK · No WSL · No Electron · No WebView · Split-privilege by design.
 </p>
 
+<p align="center">
+  <img src="assets/demo.gif" alt="Blood Spot live demo: Alt+Space opens Recent files, typing explorer returns explorer.exe in 0.39 ms, and typing chrme matches chrome.exe via typo tolerance" width="800"/>
+</p>
+<p align="center">
+  <sub>Live capture on Windows 11 (1.37M indexed NTFS entries): <code>Alt+Space</code> → Recent → <code>explorer</code> (<strong>206 hits · 0.39 ms</strong>) → <code>Ctrl+A</code> → <code>chrme</code> typo (<code>chrome.exe</code>) → open.</sub>
+</p>
+
 > **Before You Install**
 > - **Why `indexer.exe` needs Administrator:** Reading the raw NTFS MFT and live USN Change Journal (`GENERIC_READ` only) requires elevation — it never modifies or deletes files, and the search UI (`spotlight.exe`) **never runs elevated**.
 > - **Unsigned binaries & SmartScreen:** Releases are currently unsigned, so Windows SmartScreen may warn on first run. Verify your download against `SHA256SUMS.txt` attached to each GitHub Release.
